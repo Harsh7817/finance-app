@@ -26,14 +26,18 @@ const SYSTEM_KEYWORD_RULES = [
       'swiggy', 'zomato', 'mcdonald', 'burger king', 'domino', 'pizza',
       'starbucks', 'cafe', 'restaurant', 'kfc', 'subway', 'dine', 'food',
       'baker', 'eat', 'barbeque', 'sweet', 'chai', 'dhaba', 'hotel',
+      'dining', 'dinner', 'lunch', 'breakfast', 'tea', 'coffee', 'snack',
+      'bakery', 'beverage', 'drink', 'biryani', 'burger', 'kitchen',
     ],
   },
   {
     categoryName: 'Shopping',
     keywords: [
+      'shopping', 'store', 'shop', 'clothes', 'clothing', 'apparel', 'fashion',
+      'tshirt', 'shirt', 'pants', 'trousers', 'jeans', 'dress', 'footwear', 'shoes',
       'amazon', 'flipkart', 'myntra', 'ajio', 'nykaa', 'croma',
-      'reliance digital', 'mall', 'mart', 'meesho', 'retail', 'clothing',
-      'apparel', 'fashion', 'h&m', 'zara', 'westside',
+      'reliance digital', 'mall', 'mart', 'meesho', 'retail',
+      'h&m', 'zara', 'westside', 'electronics', 'boutique', 'outfit',
     ],
   },
   {
@@ -42,6 +46,7 @@ const SYSTEM_KEYWORD_RULES = [
       'uber', 'ola', 'rapido', 'metro', 'irctc', 'rail', 'fuel',
       'petrol', 'diesel', 'indian oil', 'hpcl', 'bpcl', 'shell',
       'toll', 'fastag', 'parking', 'bus', 'flight', 'indigo', 'spicejet',
+      'transport', 'transportation', 'cab', 'taxi', 'ride', 'auto', 'railway', 'train',
     ],
   },
   {
@@ -49,7 +54,8 @@ const SYSTEM_KEYWORD_RULES = [
     keywords: [
       'electricity', 'bescom', 'tneb', 'bses', 'water', 'gas', 'indane',
       'airtel', 'jio', 'vodafone', 'vi', 'broadband', 'wifi', 'utility',
-      'bill', 'recharge', 'dth', 'tata play', 'bsnl',
+      'bill', 'bills', 'recharge', 'dth', 'tata play', 'bsnl', 'utilities',
+      'cylinder', 'piped gas', 'postpaid', 'prepaid', 'power',
     ],
   },
   {
@@ -58,6 +64,7 @@ const SYSTEM_KEYWORD_RULES = [
       'netflix', 'spotify', 'hotstar', 'prime video', 'youtube',
       'bookmyshow', 'pvr', 'inox', 'cinema', 'theatre', 'game',
       'playstation', 'steam', 'disney', 'audible', 'sonyliv',
+      'entertainment', 'movie', 'movies', 'music', 'gaming', 'subscription',
     ],
   },
   {
@@ -66,6 +73,7 @@ const SYSTEM_KEYWORD_RULES = [
       'blinkit', 'zepto', 'instamart', 'bigbasket', 'dmart',
       'nature basket', 'supermarket', 'provision', 'grocery',
       'vegetable', 'fruit', 'dairy', 'milk', 'spencers',
+      'groceries', 'vegetables', 'fruits', 'kirana', 'bazaar',
     ],
   },
   {
@@ -74,6 +82,7 @@ const SYSTEM_KEYWORD_RULES = [
       'apollo', 'pharmacy', 'chemist', 'hospital', 'clinic',
       'medplus', '1mg', 'pharmeasy', 'doctor', 'cult.fit', 'gym',
       'fitness', 'dental', 'diagnostic', 'pathology', 'netmeds',
+      'health', 'wellness', 'medical', 'medicine', 'medicines', 'dr',
     ],
   },
   {
@@ -81,6 +90,7 @@ const SYSTEM_KEYWORD_RULES = [
     keywords: [
       'makemytrip', 'goibibo', 'cleartrip', 'airbnb', 'hotel',
       'resort', 'booking.com', 'agoda', 'oyo', 'expedia',
+      'travel', 'trip', 'tour', 'vacation', 'holiday', 'homestay',
     ],
   },
   {
@@ -88,20 +98,33 @@ const SYSTEM_KEYWORD_RULES = [
     keywords: [
       'coursera', 'udemy', 'byjus', 'unacademy', 'school', 'college',
       'university', 'tuition', 'class', 'academy', 'books', 'education',
+      'fees', 'fee', 'course', 'exam', 'learning',
     ],
   },
   {
     categoryName: 'Salary',
     keywords: [
       'salary', 'payroll', 'wages', 'stipend', 'corp', 'technologies',
-      'infotech', 'pvt ltd', 'private limited', 'solutions',
+      'infotech', 'pvt ltd', 'private limited', 'solutions', 'bonus',
+    ],
+  },
+  {
+    categoryName: 'Freelance / Consulting',
+    keywords: [
+      'freelance', 'consulting', 'upwork', 'fiverr', 'contract', 'honorarium',
     ],
   },
   {
     categoryName: 'Investment',
     keywords: [
       'zerodha', 'groww', 'upstox', 'mutual fund', 'sip', 'nse', 'bse',
-      'coin', 'shares', 'dividend', 'cred',
+      'coin', 'shares', 'dividend', 'cred', 'invest', 'investment', 'stock',
+    ],
+  },
+  {
+    categoryName: 'Account Transfer',
+    keywords: [
+      'transfer', 'fund transfer', 'sent to', 'imps', 'neft', 'rtgs', 'self transfer',
     ],
   },
 ];
@@ -190,6 +213,46 @@ const predictCategory = async (userId, text, type, extractedInfo = null) => {
       confidenceScore: null, // Deterministic
       isAmbiguous: false,
     };
+  }
+
+  // ----------------------------------------------------------------
+  // PRIORITY 2.5: Direct category name matching
+  // Matches if user entered category name or keyword equivalent (e.g. "Shopping", "Food", "Entertainment")
+  // ----------------------------------------------------------------
+  const textWords = normalizedText.split(/\s+/).filter(Boolean);
+  for (const [catNameLower, cat] of catMapByName.entries()) {
+    const typeCompatible =
+      (type === 'CREDIT' && (cat.categoryType === 'INCOME' || cat.categoryType === 'INVESTMENT')) ||
+      (type === 'DEBIT' && (cat.categoryType === 'EXPENSE' || cat.categoryType === 'INVESTMENT' || cat.categoryType === 'TRANSFER')) ||
+      !type;
+
+    if (typeCompatible) {
+      if (normalizedText === catNameLower || normalizedMerchantName === catNameLower) {
+        return {
+          categoryId: cat.id,
+          categoryName: cat.name,
+          method: 'RULE_BASED',
+          categorizationSource: 'RULE_BASED',
+          categorizationStatus: 'AUTO_CATEGORIZED',
+          confidenceScore: null,
+          isAmbiguous: false,
+        };
+      }
+      const catWords = catNameLower.split(/[\s&/]+/).filter((w) => w.length >= 4);
+      for (const cw of catWords) {
+        if (textWords.includes(cw)) {
+          return {
+            categoryId: cat.id,
+            categoryName: cat.name,
+            method: 'RULE_BASED',
+            categorizationSource: 'RULE_BASED',
+            categorizationStatus: 'AUTO_CATEGORIZED',
+            confidenceScore: null,
+            isAmbiguous: false,
+          };
+        }
+      }
+    }
   }
 
   // ----------------------------------------------------------------
@@ -306,8 +369,9 @@ const recordCategorizationLog = async ({
  * Does NOT overwrite if already manually categorized unless forced.
  */
 const correctTransactionCategory = async (userId, transactionId, newCategoryId, feedbackText, rememberMapping = false) => {
-  return await prisma.$transaction(async (tx) => {
-    const transaction = await tx.transaction.findFirst({
+  let transaction = null;
+  const result = await prisma.$transaction(async (tx) => {
+    transaction = await tx.transaction.findFirst({
       where: { id: transactionId, userId, deletedAt: null },
       include: { category: true },
     });
@@ -375,6 +439,27 @@ const correctTransactionCategory = async (userId, transactionId, newCategoryId, 
 
     return updatedTransaction;
   });
+
+  // Re-evaluate budget & savings goal alerts in background after category correction
+  try {
+    const { checkBudgetAlerts, getMonthPeriodDates } = require('./budgetService');
+    const goalService = require('./goalService');
+    const d = new Date(transaction.transactionAt);
+    const range = getMonthPeriodDates(d.getUTCFullYear(), d.getUTCMonth() + 1);
+    if (typeof checkBudgetAlerts === 'function') {
+      checkBudgetAlerts(userId, range).catch((err) =>
+        console.error('[BudgetAlerts] Background alert evaluation failed:', err)
+      );
+    }
+    const evalGoals = goalService.evaluateGoalMonitoringAlerts || goalService.listUserGoals;
+    if (typeof evalGoals === 'function') {
+      evalGoals(userId).catch((err) =>
+        console.error('[GoalAlerts] Background goal alert evaluation failed:', err)
+      );
+    }
+  } catch (err) {}
+
+  return result;
 };
 
 // ============================================================================
@@ -466,6 +551,15 @@ const bulkCategorizeTransactions = async (
     await upsertUserMapping(userId, { merchantName, counterpartyIdentifier, categoryId });
   }
 
+  // Trigger background savings goal & budget evaluations
+  try {
+    const goalService = require('./goalService');
+    const evalGoals = goalService.evaluateGoalMonitoringAlerts || goalService.listUserGoals;
+    if (typeof evalGoals === 'function') {
+      evalGoals(userId).catch((e) => {});
+    }
+  } catch (err) {}
+
   return {
     updatedCount: updatedIds.length,
     skippedCount: transactionIds.length - updatedIds.length,
@@ -515,9 +609,13 @@ const getUncategorizedTransactions = async (userId, { limit = 50, offset = 0, ac
  * Summary statistics for categorization status of user's transactions.
  * Accurately aligns with categorized vs needs-review transactions.
  */
-const getCategorizationSummary = async (userId) => {
+const getCategorizationSummary = async (userId, accountId = null) => {
+  const where = { userId, deletedAt: null };
+  if (accountId) {
+    where.accountId = accountId;
+  }
   const transactions = await prisma.transaction.findMany({
-    where: { userId, deletedAt: null },
+    where,
     include: { category: true },
   });
 

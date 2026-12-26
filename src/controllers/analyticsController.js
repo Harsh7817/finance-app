@@ -11,11 +11,12 @@ const { successResponse } = require('../utils/response');
  */
 const getOverview = async (req, res, next) => {
   try {
-    const { timeframe, startDate, endDate } = req.query;
+    const { timeframe, startDate, endDate, accountId } = req.query;
     const overview = await getDashboardOverview(req.user.id, {
       timeframe,
       startDate,
       endDate,
+      accountId,
     });
 
     return successResponse(res, {
@@ -33,11 +34,12 @@ const getOverview = async (req, res, next) => {
  */
 const getExpenses = async (req, res, next) => {
   try {
-    const { timeframe, startDate, endDate } = req.query;
+    const { timeframe, startDate, endDate, accountId } = req.query;
     const analytics = await getExpenseAnalytics(req.user.id, {
       timeframe,
       startDate,
       endDate,
+      accountId,
     });
 
     return successResponse(res, {
@@ -71,10 +73,11 @@ const getComparisons = async (req, res, next) => {
  */
 const getVisualizations = async (req, res, next) => {
   try {
-    const { timeframe, months } = req.query;
+    const { timeframe, months, accountId } = req.query;
     const visualizations = await getVisualizationData(req.user.id, {
       timeframe,
       months: months ? parseInt(months, 10) : 6,
+      accountId,
     });
     return successResponse(res, {
       status: 200,

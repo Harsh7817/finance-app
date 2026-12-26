@@ -26,7 +26,6 @@ export default function WalleyCard({
   institutionName = 'Citi Bank',
   accountType = 'SAVINGS',
   onPress,
-  onViewAccounts,
   onViewTransactions,
 }) {
   const [balanceHidden, setBalanceHidden] = useState(false);
@@ -134,16 +133,15 @@ export default function WalleyCard({
         {/* Divider */}
         <View style={styles.dividerLine} />
 
-        {/* Bottom Row: View Accounts + Transactions links */}
+        {/* Bottom Row: Card Number + Transactions link */}
         <View style={styles.bottomRow}>
-          <TouchableOpacity onPress={onViewAccounts} activeOpacity={0.75}>
-            <Text style={styles.cardLink}>View Accounts</Text>
-            <View style={styles.linkUnderline} />
-          </TouchableOpacity>
-          <TouchableOpacity onPress={onViewTransactions} activeOpacity={0.75}>
-            <Text style={styles.cardLink}>Transactions</Text>
-            <View style={styles.linkUnderline} />
-          </TouchableOpacity>
+          <Text style={styles.cardNumberText}>{cardNumber}</Text>
+          {onViewTransactions && (
+            <TouchableOpacity onPress={onViewTransactions} activeOpacity={0.75}>
+              <Text style={styles.cardLink}>Transactions</Text>
+              <View style={styles.linkUnderline} />
+            </TouchableOpacity>
+          )}
         </View>
       </View>
     </TouchableOpacity>
@@ -218,6 +216,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+  },
+  cardNumberText: {
+    color: 'rgba(255, 255, 255, 0.78)',
+    fontSize: 13,
+    fontWeight: '600',
+    letterSpacing: 1.5,
   },
   cardLink: {
     color: '#FFFFFF',

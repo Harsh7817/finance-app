@@ -1,23 +1,43 @@
 const {
+  analyzeSavingsGoal,
   createFinancialGoal,
-  recordGoalContribution,
   listUserGoals,
   getGoalDetails,
-  getGoalAnalytics,
+  recordGoalContribution,
+  getGoalContributions,
   updateGoal,
+  updateGoalCategoryPlan,
+  regenerateGoalPlan,
+  updateGoalStatus,
   deleteGoal,
 } = require('../services/goalService');
 const { successResponse } = require('../utils/response');
 
 /**
- * Controller to create a new financial goal
+ * Analyze financial history & calculate personalized savings plan (pre-creation)
+ */
+const analyzeGoal = async (req, res, next) => {
+  try {
+    const analysis = await analyzeSavingsGoal(req.user.id, req.body);
+    return successResponse(res, {
+      status: 200,
+      message: 'Financial analysis and savings plan generated successfully',
+      data: analysis,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Create and activate a new financial goal with its expenditure plan
  */
 const addGoal = async (req, res, next) => {
   try {
     const goal = await createFinancialGoal(req.user.id, req.body);
     return successResponse(res, {
       status: 201,
-      message: 'Financial goal created successfully',
+      message: 'Savings goal created and activated successfully',
       data: goal,
     });
   } catch (error) {
@@ -26,16 +46,16 @@ const addGoal = async (req, res, next) => {
 };
 
 /**
- * Controller to list all user financial goals with progress
+ * List all user financial goals with progress & summary
  */
 const getGoals = async (req, res, next) => {
   try {
-    const { status } = req.query;
-    const goals = await listUserGoals(req.user.id, { status });
+    const { status, accountId } = req.query;
+    const result = await listUserGoals(req.user.id, { status, accountId });
     return successResponse(res, {
       status: 200,
       message: 'Financial goals retrieved successfully',
-      data: goals,
+      data: result,
     });
   } catch (error) {
     next(error);
@@ -43,7 +63,7 @@ const getGoals = async (req, res, next) => {
 };
 
 /**
- * Controller to get single goal details & contribution history
+ * Get single goal details, tracking, expenditure plan & trajectory
  */
 const getGoalById = async (req, res, next) => {
   try {
@@ -60,7 +80,7 @@ const getGoalById = async (req, res, next) => {
 };
 
 /**
- * Controller to record a contribution to a goal
+ * Record a contribution to a goal
  */
 const addContribution = async (req, res, next) => {
   try {
@@ -68,7 +88,7 @@ const addContribution = async (req, res, next) => {
     const result = await recordGoalContribution(req.user.id, id, req.body);
     return successResponse(res, {
       status: 201,
-      message: 'Goal contribution recorded successfully',
+      message: 'Savings contribution recorded successfully',
       data: result,
     });
   } catch (error) {
@@ -77,15 +97,16 @@ const addContribution = async (req, res, next) => {
 };
 
 /**
- * Controller to get goal analytics
+ * Get contribution history for a goal
  */
-const getAnalytics = async (req, res, next) => {
+const getContributions = async (req, res, next) => {
   try {
-    const analytics = await getGoalAnalytics(req.user.id);
+    const { id } = req.params;
+    const contributions = await getGoalContributions(req.user.id, id);
     return successResponse(res, {
       status: 200,
-      message: 'Goal analytics retrieved successfully',
-      data: analytics,
+      message: 'Contribution history retrieved successfully',
+      data: contributions,
     });
   } catch (error) {
     next(error);
@@ -93,7 +114,7 @@ const getAnalytics = async (req, res, next) => {
 };
 
 /**
- * Controller to update a goal
+ * Update goal parameters (title, target amount, target date, notes)
  */
 const modifyGoal = async (req, res, next) => {
   try {
@@ -110,7 +131,60 @@ const modifyGoal = async (req, res, next) => {
 };
 
 /**
- * Controller to delete a goal
+ * Update / customize category expenditure plan
+ */
+const modifyGoalPlan = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { plans } = req.body;
+    const updated = await updateGoalCategoryPlan(req.user.id, id, plans || req.body);
+    return successResponse(res, {
+      status: 200,
+      message: 'Expenditure plan updated successfully',
+      data: updated,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Regenerate plan recommendations from current financial transactions
+ */
+const regeneratePlan = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const refreshed = await regenerateGoalPlan(req.user.id, id);
+    return successResponse(res, {
+      status: 200,
+      message: 'Personalized plan regenerated successfully',
+      data: refreshed,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Pause, resume, or cancel a goal
+ */
+const modifyGoalStatus = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { status } = req.body;
+    const updated = await updateGoalStatus(req.user.id, id, status);
+    return successResponse(res, {
+      status: 200,
+      message: `Goal status updated to ${updated.status}`,
+      data: updated,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Delete a goal
  */
 const removeGoal = async (req, res, next) => {
   try {
@@ -118,7 +192,7 @@ const removeGoal = async (req, res, next) => {
     const result = await deleteGoal(req.user.id, id);
     return successResponse(res, {
       status: 200,
-      message: 'Goal deleted successfully',
+      message: 'Goal removed successfully',
       data: result,
     });
   } catch (error) {
@@ -127,12 +201,15 @@ const removeGoal = async (req, res, next) => {
 };
 
 module.exports = {
+  analyzeGoal,
   addGoal,
   getGoals,
   getGoalById,
   addContribution,
-  getAnalytics,
+  getContributions,
   modifyGoal,
+  modifyGoalPlan,
+  regeneratePlan,
+  modifyGoalStatus,
   removeGoal,
 };
-

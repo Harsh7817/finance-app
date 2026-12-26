@@ -12,7 +12,7 @@ import {
   Platform,
   Modal,
 } from 'react-native';
-import { Eye, EyeOff, ShieldCheck, Check, Server, X, Globe, Sparkles } from 'lucide-react-native';
+import { Eye, EyeOff, ShieldCheck, Check, Server, X, Globe, Sparkles, Mail, KeyRound } from 'lucide-react-native';
 import WalleyLogo from '../components/WalleyLogo';
 import GoogleIcon from '../components/GoogleIcon';
 import {
@@ -40,6 +40,17 @@ export default function AuthScreen({ theme, onAuthSuccess }) {
   // Server IP Config Modal State
   const [showServerModal, setShowServerModal] = useState(false);
   const [serverHostInput, setServerHostInput] = useState(getApiHost());
+
+  // Forgot Password Modal State
+  const [showForgotModal, setShowForgotModal] = useState(false);
+  const [forgotStep, setForgotStep] = useState('email'); // 'email' | 'reset'
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [forgotOtp, setForgotOtp] = useState('');
+  const [forgotNewPassword, setForgotNewPassword] = useState('');
+  const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
+  const [forgotLoading, setForgotLoading] = useState(false);
+  const [forgotError, setForgotError] = useState('');
+  const [forgotPreviewUrl, setForgotPreviewUrl] = useState(null);
 
   const isLogin = authMode === 'login';
 
@@ -208,6 +219,74 @@ export default function AuthScreen({ theme, onAuthSuccess }) {
     setApiHost(serverHostInput.trim());
     setShowServerModal(false);
     Alert.alert('Server IP Updated', `API endpoint set to:\n${getApiBaseUrl()}`);
+  };
+
+  const openForgotModal = () => {
+    setForgotEmail(email.trim());
+    setForgotOtp('');
+    setForgotNewPassword('');
+    setForgotConfirmPassword('');
+    setForgotError('');
+    setForgotPreviewUrl(null);
+    setForgotStep('email');
+    setShowForgotModal(true);
+  };
+
+  const handleSendResetCode = async () => {
+    const targetEmail = forgotEmail.trim();
+    if (!targetEmail || !validateEmail(targetEmail)) {
+      setForgotError('Please enter a valid email address.');
+      return;
+    }
+
+    setForgotLoading(true);
+    setForgotError('');
+    try {
+      const res = await api.forgotPassword(targetEmail);
+      if (res?.previewUrl) {
+        setForgotPreviewUrl(res.previewUrl);
+      }
+      setForgotStep('reset');
+    } catch (err) {
+      setForgotError(err.message || 'Could not send reset email. Please try again.');
+    } finally {
+      setForgotLoading(false);
+    }
+  };
+
+  const handleConfirmResetPassword = async () => {
+    const targetEmail = forgotEmail.trim();
+    const cleanOtp = forgotOtp.trim();
+
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      setForgotError('Please enter the 6-digit verification code sent to your email.');
+      return;
+    }
+    if (!forgotNewPassword || forgotNewPassword.length < 8) {
+      setForgotError('New password must be at least 8 characters long.');
+      return;
+    }
+    if (forgotNewPassword !== forgotConfirmPassword) {
+      setForgotError('Passwords do not match.');
+      return;
+    }
+
+    setForgotLoading(true);
+    setForgotError('');
+    try {
+      await api.resetPassword(targetEmail, cleanOtp, forgotNewPassword);
+      setShowForgotModal(false);
+      setEmail(targetEmail);
+      setPassword('');
+      Alert.alert(
+        'Password Reset Successful',
+        'Your password has been updated. Please sign in with your new password.'
+      );
+    } catch (err) {
+      setForgotError(err.message || 'Invalid or expired verification code.');
+    } finally {
+      setForgotLoading(false);
+    }
   };
 
   return (
@@ -398,9 +477,7 @@ export default function AuthScreen({ theme, onAuthSuccess }) {
                 <Text style={[styles.rememberText, { color: theme.textMuted }]}>Remember me</Text>
               </TouchableOpacity>
 
-              <TouchableOpacity
-                onPress={() => Alert.alert('Reset Password', 'A reset link has been dispatched to your email address.')}
-              >
+              <TouchableOpacity onPress={openForgotModal}>
                 <Text style={[styles.forgotText, { color: theme.primary }]}>Forgot password?</Text>
               </TouchableOpacity>
             </View>
@@ -564,6 +641,195 @@ export default function AuthScreen({ theme, onAuthSuccess }) {
             >
               <Text style={styles.modalSaveText}>Save Host Config</Text>
             </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Forgot Password Modal */}
+      <Modal
+        visible={showForgotModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => !forgotLoading && setShowForgotModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+            <View style={styles.modalHeader}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                {forgotStep === 'email' ? (
+                  <Mail size={20} color={theme.primary} />
+                ) : (
+                  <KeyRound size={20} color={theme.primary} />
+                )}
+                <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
+                  {forgotStep === 'email' ? 'Forgot Password' : 'Reset Password'}
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => !forgotLoading && setShowForgotModal(false)}
+                disabled={forgotLoading}
+              >
+                <X size={20} color={theme.textMuted} />
+              </TouchableOpacity>
+            </View>
+
+            {forgotStep === 'email' ? (
+              <>
+                <Text style={[styles.modalSub, { color: theme.textMuted }]}>
+                  Enter your registered email address and we will send you a 6-digit verification code.
+                </Text>
+
+                <TextInput
+                  style={[
+                    styles.modalInput,
+                    { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.textPrimary },
+                  ]}
+                  value={forgotEmail}
+                  onChangeText={(t) => {
+                    setForgotEmail(t);
+                    if (forgotError) setForgotError('');
+                  }}
+                  placeholder="you@example.com"
+                  placeholderTextColor={theme.textDim}
+                  keyboardType="email-address"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+
+                {!!forgotError && (
+                  <Text style={{ color: '#EF4444', fontSize: 12, fontWeight: '600', marginTop: -10, marginBottom: 12 }}>
+                    {forgotError}
+                  </Text>
+                )}
+
+                <TouchableOpacity
+                  style={[styles.modalSaveBtn, { backgroundColor: theme.primary, opacity: forgotLoading ? 0.75 : 1 }]}
+                  onPress={handleSendResetCode}
+                  disabled={forgotLoading}
+                >
+                  {forgotLoading ? (
+                    <ActivityIndicator color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.modalSaveText}>Send Reset Code</Text>
+                  )}
+                </TouchableOpacity>
+              </>
+            ) : (
+              <>
+                <Text style={[styles.modalSub, { color: theme.textMuted }]}>
+                  Enter the 6-digit code sent to {forgotEmail.trim()} and choose a new password.
+                </Text>
+
+                {!!forgotPreviewUrl && (
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      color: theme.primary,
+                      backgroundColor: theme.primarySoft,
+                      padding: 8,
+                      borderRadius: 8,
+                      marginBottom: 10,
+                    }}
+                    selectable
+                  >
+                    Test Email Preview: {forgotPreviewUrl}
+                  </Text>
+                )}
+
+                <TextInput
+                  style={[
+                    styles.modalInput,
+                    {
+                      backgroundColor: theme.inputBg,
+                      borderColor: theme.inputBorder,
+                      color: theme.textPrimary,
+                      marginBottom: 10,
+                      letterSpacing: 4,
+                      fontWeight: '700',
+                    },
+                  ]}
+                  value={forgotOtp}
+                  onChangeText={(t) => {
+                    setForgotOtp(t.replace(/[^0-9]/g, '').slice(0, 6));
+                    if (forgotError) setForgotError('');
+                  }}
+                  placeholder="6-digit code"
+                  placeholderTextColor={theme.textDim}
+                  keyboardType="number-pad"
+                  maxLength={6}
+                />
+
+                <TextInput
+                  style={[
+                    styles.modalInput,
+                    {
+                      backgroundColor: theme.inputBg,
+                      borderColor: theme.inputBorder,
+                      color: theme.textPrimary,
+                      marginBottom: 10,
+                    },
+                  ]}
+                  value={forgotNewPassword}
+                  onChangeText={(t) => {
+                    setForgotNewPassword(t);
+                    if (forgotError) setForgotError('');
+                  }}
+                  placeholder="New password (min 8 chars)"
+                  placeholderTextColor={theme.textDim}
+                  secureTextEntry
+                  autoCapitalize="none"
+                />
+
+                <TextInput
+                  style={[
+                    styles.modalInput,
+                    {
+                      backgroundColor: theme.inputBg,
+                      borderColor: theme.inputBorder,
+                      color: theme.textPrimary,
+                      marginBottom: 12,
+                    },
+                  ]}
+                  value={forgotConfirmPassword}
+                  onChangeText={(t) => {
+                    setForgotConfirmPassword(t);
+                    if (forgotError) setForgotError('');
+                  }}
+                  placeholder="Confirm new password"
+                  placeholderTextColor={theme.textDim}
+                  secureTextEntry
+                  autoCapitalize="none"
+                />
+
+                {!!forgotError && (
+                  <Text style={{ color: '#EF4444', fontSize: 12, fontWeight: '600', marginBottom: 10 }}>
+                    {forgotError}
+                  </Text>
+                )}
+
+                <TouchableOpacity
+                  style={[styles.modalSaveBtn, { backgroundColor: theme.primary, opacity: forgotLoading ? 0.75 : 1 }]}
+                  onPress={handleConfirmResetPassword}
+                  disabled={forgotLoading}
+                >
+                  {forgotLoading ? (
+                    <ActivityIndicator color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.modalSaveText}>Reset Password</Text>
+                  )}
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={{ marginTop: 12, alignItems: 'center' }}
+                  onPress={handleSendResetCode}
+                  disabled={forgotLoading}
+                >
+                  <Text style={{ fontSize: 13, fontWeight: '600', color: theme.primary }}>
+                    Resend verification code
+                  </Text>
+                </TouchableOpacity>
+              </>
+            )}
           </View>
         </View>
       </Modal>

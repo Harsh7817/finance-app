@@ -1,4 +1,9 @@
-const { registerUser, loginUser } = require('../services/authService');
+const {
+  registerUser,
+  loginUser,
+  requestPasswordReset,
+  resetPasswordWithOtp,
+} = require('../services/authService');
 const { successResponse } = require('../utils/response');
 
 /**
@@ -77,9 +82,47 @@ const getMe = async (req, res) => {
   });
 };
 
+/**
+ * Controller to send password reset code via Nodemailer
+ */
+const forgotPassword = async (req, res, next) => {
+  try {
+    const { email } = req.body;
+    const result = await requestPasswordReset(email);
+
+    return successResponse(res, {
+      status: 200,
+      message: 'If an account with that email exists, a 6-digit verification code has been sent.',
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Controller to verify OTP and update password
+ */
+const resetPassword = async (req, res, next) => {
+  try {
+    const { email, otp, newPassword } = req.body;
+    const result = await resetPasswordWithOtp({ email, otp, newPassword });
+
+    return successResponse(res, {
+      status: 200,
+      message: 'Your password has been reset successfully. You can now sign in.',
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   register,
   login,
   logout,
   getMe,
+  forgotPassword,
+  resetPassword,
 };

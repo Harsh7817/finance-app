@@ -32,6 +32,7 @@ export default function StatisticScreen({
   onNavigate,
   overview,
   balance = 0,
+  selectedAccount = null,
   transactions = [],
   onRefresh,
   refreshing = false,
@@ -52,11 +53,12 @@ export default function StatisticScreen({
 
     setLoading(true);
     try {
+      const accId = selectedAccount?.id || null;
       const [ov, exp, viz, summary] = await Promise.all([
-        api.getOverview(timeframe).catch(() => null),
-        api.getExpenses(timeframe).catch(() => null),
-        api.getVisualizations(timeframe).catch(() => null),
-        api.getCategorizationSummary().catch(() => null),
+        api.getOverview(timeframe, accId).catch(() => null),
+        api.getExpenses(timeframe, accId).catch(() => null),
+        api.getVisualizations(timeframe, 6, accId).catch(() => null),
+        api.getCategorizationSummary(accId).catch(() => null),
       ]);
 
       if (ov) setAnalyticsData(ov);
@@ -72,8 +74,13 @@ export default function StatisticScreen({
   };
 
   useEffect(() => {
+    setAnalyticsData(null);
+    setExpenseData(null);
+    setVisualizationData(null);
+    setCatSummary(null);
+    setSelectedBarIndex(null);
     fetchStats(selectedPeriod);
-  }, [selectedPeriod]);
+  }, [selectedPeriod, selectedAccount?.id]);
 
   const periods = [
     { id: 'D', label: 'Day' },
@@ -114,18 +121,28 @@ export default function StatisticScreen({
     }
   };
 
-  // Filter transactions matching the selected period
+  const activeAccountId = selectedAccount?.id;
+
+  // Filter transactions matching the selected period and account
   const periodTransactions = useMemo(() => {
     if (!Array.isArray(transactions)) return [];
-    return transactions.filter((tx) => isTxInSelectedPeriod(tx, selectedPeriod));
-  }, [transactions, selectedPeriod]);
+    return transactions.filter((tx) => {
+      if (activeAccountId) {
+        const txAccId = tx.accountId || tx.account_id || tx.account?.id;
+        if (txAccId && txAccId !== activeAccountId) {
+          return false;
+        }
+      }
+      return isTxInSelectedPeriod(tx, selectedPeriod);
+    });
+  }, [transactions, selectedPeriod, activeAccountId]);
 
   // Total balance: real balance or overview summary balance
   const totalBalance =
     balance ||
     (analyticsData?.summary?.totalAccountBalance !== undefined
       ? analyticsData.summary.totalAccountBalance
-      : overview?.summary?.totalAccountBalance || 0);
+      : (!activeAccountId && overview?.summary?.totalAccountBalance !== undefined ? overview.summary.totalAccountBalance : 0));
 
   // Income and Expense for the selected timeframe
   const totalIncome =
@@ -326,7 +343,16 @@ export default function StatisticScreen({
     <View style={[styles.container, { backgroundColor: theme.bg }]}>
       {/* Top Header */}
       <View style={styles.header}>
-        <Text style={[styles.headerTitle, { color: theme.textPrimary }]}>Statistic</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <Text style={[styles.headerTitle, { color: theme.textPrimary }]}>Statistic</Text>
+          {selectedAccount?.accountName ? (
+            <View style={[styles.accountTag, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}>
+              <Text style={[styles.accountTagText, { color: theme.textMuted }]} numberOfLines={1}>
+                {selectedAccount.accountName}
+              </Text>
+            </View>
+          ) : null}
+        </View>
       </View>
 
       <ScrollView
@@ -383,7 +409,7 @@ export default function StatisticScreen({
         {/* Uncategorized Review Card (Tap to Review & Categorize) */}
         {catSummary && (catSummary.needsReview > 0 || catSummary.uncategorized > 0) && (
           <TouchableOpacity
-            onPress={() => onNavigate && onNavigate('importPreview')}
+            onPress={() => onNavigate && onNavigate('importPreview', 'statistic')}
             style={[
               styles.reviewPromptCard,
               { backgroundColor: theme.surface, borderColor: 'rgba(245, 158, 11, 0.4)' },
@@ -748,6 +774,17 @@ const styles = StyleSheet.create({
     fontSize: 24,
     fontWeight: '800',
     letterSpacing: -0.4,
+  },
+  accountTag: {
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: 8,
+    borderWidth: 1,
+    maxWidth: 140,
+  },
+  accountTagText: {
+    fontSize: 11,
+    fontWeight: '600',
   },
   scrollContent: {
     paddingHorizontal: 20,

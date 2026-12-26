@@ -1,10 +1,10 @@
 const crypto = require('crypto');
-const { Readable } = require('stream');
-const csvParser = require('csv-parser');
 const prisma = require('../config/prisma');
 const { normalizeMerchantName } = require('./transactionService');
 const { predictCategory, recordCategorizationLog } = require('./categorizationService');
 const { extractMerchantInfo } = require('./merchantExtractor');
+const { normalizeCsvStatement } = require('./bankCsvNormalizer');
+const { unwrapStatementBuffer } = require('./statementFileUnwrapper');
 
 /**
  * Common column name mappings from bank statement CSV formats
@@ -120,7 +120,7 @@ const parseCsvBuffer = (buffer) => {
  * @param {Buffer} fileBuffer
  * @param {string} originalFileName
  */
-const processCsvImport = async (userId, sourceId, fileBuffer, originalFileName) => {
+const processCsvImport = async (userId, sourceId, fileBuffer, originalFileName, password = null) => {
   // 1. Verify DataSource and get associated FinancialAccount
   const dataSource = await prisma.dataSource.findFirst({
     where: { id: sourceId, userId, isActive: true },
@@ -141,14 +141,24 @@ const processCsvImport = async (userId, sourceId, fileBuffer, originalFileName) 
 
   const accountId = dataSource.accountId;
 
-  // 2. Compute file SHA-256 hash to detect file re-upload
+  // 2. Unwrap / decrypt if password-protected (ZIP / Excel) or pass plain CSV through
+  // Must run BEFORE fileHash deduplication so password-protected files always require the password.
+  const { csvBuffer } = await unwrapStatementBuffer(fileBuffer, password, originalFileName);
+
+  // 3. Compute file SHA-256 hash to detect re-upload to the SAME account/source
   const fileHash = crypto.createHash('sha256').update(fileBuffer).digest('hex');
 
   const existingFileBatch = await prisma.importBatch.findFirst({
-    where: { userId, fileHash },
+    where: {
+      userId,
+      sourceId,
+      fileHash,
+      status: 'COMPLETED',
+      parsedRecords: { gt: 0 },
+    },
   });
 
-  if (existingFileBatch && existingFileBatch.status === 'COMPLETED') {
+  if (existingFileBatch) {
     return {
       batchId: existingFileBatch.id,
       status: 'COMPLETED',
@@ -160,52 +170,36 @@ const processCsvImport = async (userId, sourceId, fileBuffer, originalFileName) 
         id: dataSource.account.id,
         name: dataSource.account.accountName,
       },
-      message: 'This statement file was already processed. Existing records retained.',
+      message: 'This statement file was already processed for this account. Existing records retained.',
       errorSummary: [],
     };
   }
 
-  // 3. Parse CSV rows
-  let rawRows;
+  // 4. Normalize CSV statement using universal multi-bank normalizer
+  let normalizedResult;
   try {
-    rawRows = await parseCsvBuffer(fileBuffer);
+    normalizedResult = normalizeCsvStatement(csvBuffer);
   } catch (err) {
     const error = new Error(`CSV Parsing failed: ${err.message}`);
     error.statusCode = 400;
     throw error;
   }
 
-  if (rawRows.length === 0) {
-    const error = new Error('The uploaded CSV file is empty');
+  const { rows: normalizedRows, totalDetectedRows, detectedColumns } = normalizedResult;
+
+  if (normalizedRows.length === 0) {
+    const error = new Error('No valid transactions could be found in the uploaded statement.');
     error.statusCode = 400;
     throw error;
   }
 
-  // 4. Detect CSV headers
-  const headers = Object.keys(rawRows[0]);
-  const dateCol = findMatchingField(headers, DATE_COLUMNS);
-  const descCol = findMatchingField(headers, DESC_COLUMNS);
-  const debitCol = findMatchingField(headers, DEBIT_COLUMNS);
-  const creditCol = findMatchingField(headers, CREDIT_COLUMNS);
-  const amountCol = findMatchingField(headers, AMOUNT_COLUMNS);
-  const typeCol = findMatchingField(headers, TYPE_COLUMNS);
-  const refCol = findMatchingField(headers, REF_COLUMNS);
-
-  if (!dateCol || (!amountCol && !debitCol && !creditCol)) {
-    const error = new Error(
-      `Invalid CSV structure. Could not find date or amount columns. Found headers: ${headers.join(', ')}`
-    );
-    error.statusCode = 400;
-    throw error;
-  }
-
-  // 5. Default Categories Cache
+  // 4. Default Categories Cache
   const [expenseCat, incomeCat] = await Promise.all([
     prisma.category.findFirst({ where: { name: 'Miscellaneous Expense', userId: null } }),
     prisma.category.findFirst({ where: { name: 'Miscellaneous Income', userId: null } }),
   ]);
 
-  // 6. Create Import Batch in PENDING state
+  // 5. Create Import Batch in PENDING state
   const batch = await prisma.importBatch.create({
     data: {
       userId,
@@ -213,84 +207,40 @@ const processCsvImport = async (userId, sourceId, fileBuffer, originalFileName) 
       batchReference: originalFileName,
       fileHash,
       status: 'PROCESSING',
-      totalRecords: rawRows.length,
+      totalRecords: totalDetectedRows || normalizedRows.length,
     },
   });
 
   let parsedCount = 0;
   let duplicateCount = 0;
   let failedCount = 0;
-  const errors = [];
+  const errors = [...(normalizedResult.errors || [])];
   const createdTransactions = [];
   let totalNetBalanceDelta = 0;
 
-  // 7. Process each row
-  for (let idx = 0; idx < rawRows.length; idx++) {
-    const row = rawRows[idx];
-    const rowNum = idx + 2; // Accounting for 1-based index & header
+  // 6. Process each normalized transaction row
+  for (let idx = 0; idx < normalizedRows.length; idx++) {
+    const norm = normalizedRows[idx];
+    const rowNum = norm.rowNumber || idx + 2;
 
     try {
-      const rawDate = row[dateCol];
-      // Skip empty or bank disclaimer footer lines gracefully
-      if (!rawDate || String(rawDate).trim() === '' || String(rawDate).includes('***') || String(rawDate).startsWith('1.')) {
+      const parsedDate = norm.date;
+      const rawDesc = norm.description;
+      const type = norm.type;
+      const amount = norm.amount;
+      const extRef = norm.reference;
+
+      if (!amount || amount <= 0) {
         continue;
-      }
-      const parsedDate = parseStatementDate(rawDate);
-      if (!parsedDate) {
-        // If row has no valid date and no amount, treat as trailing metadata/footer line
-        const hasAmount = (debitCol && cleanAmount(row[debitCol]) > 0) ||
-                          (creditCol && cleanAmount(row[creditCol]) > 0) ||
-                          (amountCol && cleanAmount(row[amountCol]) > 0);
-        if (!hasAmount) continue;
-        throw new Error(`Invalid or missing date: "${rawDate}"`);
-      }
-
-      const rawDesc = descCol ? row[descCol] : 'Imported Transaction';
-      if (!rawDesc || !String(rawDesc).trim()) {
-        throw new Error('Missing transaction description/narration');
-      }
-
-      // Determine amount and type (DEBIT / CREDIT)
-      let type = 'DEBIT';
-      let amount = 0;
-
-      if (debitCol && creditCol) {
-        const debitVal = cleanAmount(row[debitCol]);
-        const creditVal = cleanAmount(row[creditCol]);
-
-        if (debitVal > 0) {
-          type = 'DEBIT';
-          amount = debitVal;
-        } else if (creditVal > 0) {
-          type = 'CREDIT';
-          amount = creditVal;
-        } else {
-          throw new Error('Both debit and credit amounts are zero or empty');
-        }
-      } else if (amountCol) {
-        amount = cleanAmount(row[amountCol]);
-        if (amount === 0) {
-          throw new Error('Transaction amount is zero or empty');
-        }
-
-        if (typeCol && row[typeCol]) {
-          const tVal = String(row[typeCol]).toLowerCase();
-          type = tVal.includes('cr') || tVal.includes('credit') || tVal.includes('deposit') ? 'CREDIT' : 'DEBIT';
-        } else {
-          // If negative amount, treat as debit
-          const rawNum = parseFloat(String(row[amountCol]).replace(/[^0-9.-]/g, ''));
-          type = rawNum < 0 ? 'DEBIT' : 'DEBIT'; // Default debit for single positive column unless marked
-        }
       }
 
       const cleanMerchant = normalizeMerchantName(rawDesc);
-      const extRef = refCol && row[refCol] ? String(row[refCol]).trim() : null;
 
-      // Extract merchant/counterparty info using the smart extractor
+      // Extract merchant/counterparty info using smart extractor
       const extractedInfo = extractMerchantInfo(rawDesc);
 
       // Compute content hash & reference hash for duplicate detection
-      const rawContentStr = JSON.stringify(row);
+      const rawContentStr = JSON.stringify(norm.rawRow || norm);
       const contentHash = crypto.createHash('sha256').update(rawContentStr).digest('hex');
 
       const dateOnlyStr = parsedDate.toISOString().split('T')[0];
@@ -322,7 +272,6 @@ const processCsvImport = async (userId, sourceId, fileBuffer, originalFileName) 
 
       if (existingRaw || duplicateTxn) {
         duplicateCount++;
-        // If it's a re-occurring externalMessageId, append batch suffix to avoid DB unique constraint crash
         const safeExternalId = existingRaw ? `${extRef}_dup_${batch.id.substring(0, 8)}` : extRef;
         await prisma.rawMessage.create({
           data: {
@@ -437,10 +386,31 @@ const processCsvImport = async (userId, sourceId, fileBuffer, originalFileName) 
     },
   });
 
+  // Evaluate budget & savings goal alerts after new transactions are imported
+  if (parsedCount > 0) {
+    try {
+      const { checkBudgetAlerts } = require('./budgetService');
+      const goalService = require('./goalService');
+      if (typeof checkBudgetAlerts === 'function') {
+        checkBudgetAlerts(userId).catch((err) =>
+          console.error('[BudgetAlerts] CSV import background alert evaluation failed:', err)
+        );
+      }
+      const evalGoals = goalService.evaluateGoalMonitoringAlerts || goalService.listUserGoals;
+      if (typeof evalGoals === 'function') {
+        evalGoals(userId).catch((err) =>
+          console.error('[GoalAlerts] CSV import background alert evaluation failed:', err)
+        );
+      }
+    } catch (alertErr) {
+      console.error('[Alerts] CSV import background alert setup failed:', alertErr);
+    }
+  }
+
   return {
     batchId: updatedBatch.id,
     status: updatedBatch.status,
-    totalRecords: rawRows.length,
+    totalRecords: totalDetectedRows || normalizedRows.length,
     parsedRecords: parsedCount,
     duplicateRecords: duplicateCount,
     failedRecords: failedCount,
@@ -448,6 +418,7 @@ const processCsvImport = async (userId, sourceId, fileBuffer, originalFileName) 
       id: dataSource.account.id,
       name: dataSource.account.accountName,
     },
+    detectedColumns,
     errorSummary: errors,
   };
 };

@@ -3,6 +3,7 @@ import { View, Text, StyleSheet, TouchableOpacity, Platform } from 'react-native
 import {
   Home,
   BarChart2,
+  PieChart,
   User,
 } from 'lucide-react-native';
 
@@ -49,6 +50,20 @@ export default function WalleyBottomNav({
             strokeWidth={activeTab === 'statistic' ? 2.5 : 2}
           />
           {activeTab === 'statistic' && <View style={[styles.activeDot, { backgroundColor: theme.primary }]} />}
+        </TouchableOpacity>
+
+        {/* Tab 3: Budget */}
+        <TouchableOpacity
+          style={styles.navItem}
+          onPress={() => onSelectTab('budget')}
+          activeOpacity={0.7}
+        >
+          <PieChart
+            size={22}
+            color={activeTab === 'budget' ? theme.primary : theme.textDim}
+            strokeWidth={activeTab === 'budget' ? 2.5 : 2}
+          />
+          {activeTab === 'budget' && <View style={[styles.activeDot, { backgroundColor: theme.primary }]} />}
         </TouchableOpacity>
 
         {/* Tab 4: Profile */}

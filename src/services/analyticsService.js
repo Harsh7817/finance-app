@@ -107,12 +107,15 @@ const getIncomeAndExpenseForRange = async (userId, start, end) => {
  *  - Monthly savings rate percentage ((Net Savings / Income) * 100)
  */
 const getDashboardOverview = async (userId, options = {}) => {
-  const { timeframe = 'month', startDate, endDate } = options;
+  const { timeframe = 'month', startDate, endDate, accountId } = options;
   const { start, end } = getDateRange(timeframe, startDate, endDate);
 
   // 1. Fetch user accounts and sum cached balances
+  const accountWhere = { userId, deletedAt: null };
+  if (accountId) accountWhere.id = accountId;
+
   const accounts = await prisma.financialAccount.findMany({
-    where: { userId, deletedAt: null },
+    where: accountWhere,
     select: {
       id: true,
       accountName: true,
@@ -126,17 +129,20 @@ const getDashboardOverview = async (userId, options = {}) => {
   const totalBalance = accounts.reduce((sum, acc) => sum + Number(acc.cachedBalance), 0);
 
   // 2. Fetch posted non-transfer transactions within the period
-  const transactions = await prisma.transaction.findMany({
-    where: {
-      userId,
-      deletedAt: null,
-      status: { in: ['POSTED', 'RECONCILED'] },
-      type: { in: ['CREDIT', 'DEBIT', 'FEE', 'REFUND'] },
-      transactionAt: {
-        gte: start,
-        lte: end,
-      },
+  const txWhere = {
+    userId,
+    deletedAt: null,
+    status: { in: ['POSTED', 'RECONCILED'] },
+    type: { in: ['CREDIT', 'DEBIT', 'FEE', 'REFUND'] },
+    transactionAt: {
+      gte: start,
+      lte: end,
     },
+  };
+  if (accountId) txWhere.accountId = accountId;
+
+  const transactions = await prisma.transaction.findMany({
+    where: txWhere,
     select: {
       amount: true,
       type: true,
@@ -195,20 +201,23 @@ const getDashboardOverview = async (userId, options = {}) => {
  *  - Income vs Expenditure balance summary
  */
 const getExpenseAnalytics = async (userId, options = {}) => {
-  const { timeframe = 'month', startDate, endDate } = options;
+  const { timeframe = 'month', startDate, endDate, accountId } = options;
   const { start, end } = getDateRange(timeframe, startDate, endDate);
 
-  const transactions = await prisma.transaction.findMany({
-    where: {
-      userId,
-      deletedAt: null,
-      status: { in: ['POSTED', 'RECONCILED'] },
-      type: { in: ['DEBIT', 'CREDIT', 'FEE', 'REFUND'] },
-      transactionAt: {
-        gte: start,
-        lte: end,
-      },
+  const txWhere = {
+    userId,
+    deletedAt: null,
+    status: { in: ['POSTED', 'RECONCILED'] },
+    type: { in: ['DEBIT', 'CREDIT', 'FEE', 'REFUND'] },
+    transactionAt: {
+      gte: start,
+      lte: end,
     },
+  };
+  if (accountId) txWhere.accountId = accountId;
+
+  const transactions = await prisma.transaction.findMany({
+    where: txWhere,
     include: {
       category: {
         select: { id: true, name: true, icon: true, colorHex: true, categoryType: true },
@@ -453,21 +462,24 @@ const getHistoricalComparisons = async (userId) => {
  *  - Savings progress charts (goals progress & historical savings rate)
  */
 const getVisualizationData = async (userId, options = {}) => {
-  const { timeframe = 'month', months = 6 } = options;
+  const { timeframe = 'month', months = 6, accountId } = options;
   const now = new Date();
 
   // 1. Fetch last N months of data for Monthly Spending Trends & Income vs Expense
   const trendStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (months - 1), 1));
   const trendEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0, 23, 59, 59, 999));
 
+  const txWhere = {
+    userId,
+    deletedAt: null,
+    status: { in: ['POSTED', 'RECONCILED'] },
+    type: { in: ['CREDIT', 'DEBIT', 'FEE', 'REFUND'] },
+    transactionAt: { gte: trendStart, lte: trendEnd },
+  };
+  if (accountId) txWhere.accountId = accountId;
+
   const transactions = await prisma.transaction.findMany({
-    where: {
-      userId,
-      deletedAt: null,
-      status: { in: ['POSTED', 'RECONCILED'] },
-      type: { in: ['CREDIT', 'DEBIT', 'FEE', 'REFUND'] },
-      transactionAt: { gte: trendStart, lte: trendEnd },
-    },
+    where: txWhere,
     include: {
       category: {
         select: { id: true, name: true, colorHex: true },
@@ -541,14 +553,17 @@ const getVisualizationData = async (userId, options = {}) => {
     const currentHour = now.getUTCHours();
     const activeIdx = Math.min(5, Math.floor(currentHour / 4));
 
+    const dayWhere = {
+      userId,
+      deletedAt: null,
+      status: { in: ['POSTED', 'RECONCILED'] },
+      type: { in: ['CREDIT', 'DEBIT', 'FEE', 'REFUND'] },
+      transactionAt: { gte: startOfDay, lte: endOfDay },
+    };
+    if (accountId) dayWhere.accountId = accountId;
+
     const dayTxs = await prisma.transaction.findMany({
-      where: {
-        userId,
-        deletedAt: null,
-        status: { in: ['POSTED', 'RECONCILED'] },
-        type: { in: ['CREDIT', 'DEBIT', 'FEE', 'REFUND'] },
-        transactionAt: { gte: startOfDay, lte: endOfDay },
-      },
+      where: dayWhere,
     });
 
     chartBars = hourLabels.map((label, idx) => ({
@@ -578,14 +593,17 @@ const getVisualizationData = async (userId, options = {}) => {
     const endOfWeek = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), mondayDiff + 6, 23, 59, 59, 999));
     const currentDayIdx = (dayOfWeek + 6) % 7;
 
+    const weekWhere = {
+      userId,
+      deletedAt: null,
+      status: { in: ['POSTED', 'RECONCILED'] },
+      type: { in: ['CREDIT', 'DEBIT', 'FEE', 'REFUND'] },
+      transactionAt: { gte: startOfWeek, lte: endOfWeek },
+    };
+    if (accountId) weekWhere.accountId = accountId;
+
     const weekTxs = await prisma.transaction.findMany({
-      where: {
-        userId,
-        deletedAt: null,
-        status: { in: ['POSTED', 'RECONCILED'] },
-        type: { in: ['CREDIT', 'DEBIT', 'FEE', 'REFUND'] },
-        transactionAt: { gte: startOfWeek, lte: endOfWeek },
-      },
+      where: weekWhere,
     });
 
     chartBars = dayNames.map((label, idx) => ({
@@ -613,14 +631,17 @@ const getVisualizationData = async (userId, options = {}) => {
     const endOfYear = new Date(Date.UTC(now.getUTCFullYear(), 11, 31, 23, 59, 59, 999));
     const currentMonthIdx = now.getUTCMonth();
 
+    const yearWhere = {
+      userId,
+      deletedAt: null,
+      status: { in: ['POSTED', 'RECONCILED'] },
+      type: { in: ['CREDIT', 'DEBIT', 'FEE', 'REFUND'] },
+      transactionAt: { gte: startOfYear, lte: endOfYear },
+    };
+    if (accountId) yearWhere.accountId = accountId;
+
     const yearTxs = await prisma.transaction.findMany({
-      where: {
-        userId,
-        deletedAt: null,
-        status: { in: ['POSTED', 'RECONCILED'] },
-        type: { in: ['CREDIT', 'DEBIT', 'FEE', 'REFUND'] },
-        transactionAt: { gte: startOfYear, lte: endOfYear },
-      },
+      where: yearWhere,
     });
 
     chartBars = monthNames.map((label, idx) => ({
@@ -649,14 +670,17 @@ const getVisualizationData = async (userId, options = {}) => {
     const currentDayOfMonth = now.getUTCDate();
     const currentWeekIdx = Math.min(4, Math.floor((currentDayOfMonth - 1) / 7));
 
+    const monthWhere = {
+      userId,
+      deletedAt: null,
+      status: { in: ['POSTED', 'RECONCILED'] },
+      type: { in: ['CREDIT', 'DEBIT', 'FEE', 'REFUND'] },
+      transactionAt: { gte: startOfMonth, lte: endOfMonth },
+    };
+    if (accountId) monthWhere.accountId = accountId;
+
     const monthTxs = await prisma.transaction.findMany({
-      where: {
-        userId,
-        deletedAt: null,
-        status: { in: ['POSTED', 'RECONCILED'] },
-        type: { in: ['CREDIT', 'DEBIT', 'FEE', 'REFUND'] },
-        transactionAt: { gte: startOfMonth, lte: endOfMonth },
-      },
+      where: monthWhere,
     });
 
     chartBars = weekLabels.map((label, idx) => ({

@@ -12,10 +12,11 @@ const successResponse = (res, { status = 200, message = 'Success', data = null, 
   return res.status(status).json(payload);
 };
 
-const errorResponse = (res, { status = 500, message = 'An unexpected error occurred', errors = null } = {}) => {
+const errorResponse = (res, { status = 500, message = 'An unexpected error occurred', code = null, errors = null } = {}) => {
   const payload = {
     success: false,
     message,
+    ...(code !== null && { code }),
     ...(errors !== null && { errors }),
   };
   return res.status(status).json(payload);

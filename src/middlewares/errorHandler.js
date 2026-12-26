@@ -18,10 +18,12 @@ const errorHandler = (err, req, res, next) => {
 
   const status = err.statusCode || err.status || 500;
   const message = err.message || 'Internal Server Error';
+  const code = err.code || null;
 
   return errorResponse(res, {
     status,
     message,
+    code,
     ...(process.env.NODE_ENV !== 'production' && { errors: err.stack }),
   });
 };

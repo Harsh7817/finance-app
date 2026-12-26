@@ -2,13 +2,13 @@ const express = require('express');
 const {
   addBudget,
   listBudgets,
+  getSummary,
   getAlerts,
-  getAnalytics,
+  getHistory,
   modifyBudget,
   removeBudget,
 } = require('../controllers/budgetController');
 const { authenticate } = require('../middlewares/authMiddleware');
-const { validateBudgetInput } = require('../middlewares/validateBudget');
 
 const router = express.Router();
 
@@ -16,12 +16,13 @@ const router = express.Router();
 router.use(authenticate);
 
 // Budget CRUD & Tracking
-router.post('/', validateBudgetInput, addBudget);
+router.post('/', addBudget);
 router.get('/', listBudgets);
+router.get('/summary', getSummary);
 router.get('/alerts', getAlerts);
-router.get('/analytics', getAnalytics);
+router.get('/history', getHistory);
+router.put('/:id', modifyBudget);
 router.patch('/:id', modifyBudget);
 router.delete('/:id', removeBudget);
 
 module.exports = router;
-

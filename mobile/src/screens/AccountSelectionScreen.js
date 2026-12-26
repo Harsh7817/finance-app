@@ -445,7 +445,7 @@ export default function AccountSelectionScreen({
                           style={styles.accCardContent}
                           onPress={() => {
                             setSelectedAccountId(acc.id);
-                            onSelectAccount(acc);
+                            onSelectAccount(acc, accounts);
                           }}
                           activeOpacity={0.88}
                         >

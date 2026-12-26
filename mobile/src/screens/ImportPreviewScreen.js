@@ -34,6 +34,7 @@ export default function ImportPreviewScreen({
   theme,
   onNavigate,
   onFinish,
+  selectedAccount = null,
 }) {
   const [transactions, setTransactions] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -51,11 +52,21 @@ export default function ImportPreviewScreen({
   const fetchTransactionsAndCategories = async () => {
     setLoading(true);
     try {
+      const accParam = selectedAccount?.id ? `&accountId=${selectedAccount.id}` : '';
       const [txs, cats] = await Promise.all([
-        api.getTransactions('?limit=100').catch(() => []),
+        api.getTransactions(`?limit=100${accParam}`).catch(() => []),
         api.getCategories().catch(() => []),
       ]);
-      setTransactions(Array.isArray(txs) ? txs : txs?.transactions || []);
+
+      let rawList = Array.isArray(txs) ? txs : (txs?.transactions || txs?.items || []);
+      if (selectedAccount?.id) {
+        rawList = rawList.filter((t) => {
+          const tAccId = t.accountId || t.account_id || t.account?.id;
+          return !tAccId || tAccId === selectedAccount.id;
+        });
+      }
+
+      setTransactions(rawList);
       setCategories(Array.isArray(cats) ? cats : []);
     } catch (e) {
       console.warn('Failed to load transactions/categories for review', e);
@@ -65,8 +76,9 @@ export default function ImportPreviewScreen({
   };
 
   useEffect(() => {
+    setSelectedIds([]);
     fetchTransactionsAndCategories();
-  }, []);
+  }, [selectedAccount?.id]);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -306,7 +318,16 @@ export default function ImportPreviewScreen({
       {/* Header */}
       <View style={[styles.header, { borderBottomColor: theme.border }]}>
         <View style={styles.headerTop}>
-          <Text style={[styles.title, { color: theme.textPrimary }]}>Transaction Review</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Text style={[styles.title, { color: theme.textPrimary }]}>Transaction Review</Text>
+            {selectedAccount?.accountName ? (
+              <View style={[styles.accountTag, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}>
+                <Text style={[styles.accountTagText, { color: theme.textMuted }]} numberOfLines={1}>
+                  {selectedAccount.accountName}
+                </Text>
+              </View>
+            ) : null}
+          </View>
           {onFinish && (
             <TouchableOpacity onPress={onFinish} style={[styles.doneBtn, { backgroundColor: theme.primary }]}>
               <Text style={styles.doneBtnText}>Done</Text>
@@ -484,6 +505,17 @@ const styles = StyleSheet.create({
   header: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 10, borderBottomWidth: 1 },
   headerTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
   title: { fontSize: 22, fontWeight: '800', letterSpacing: -0.4 },
+  accountTag: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    borderWidth: 1,
+    maxWidth: 120,
+  },
+  accountTagText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
   doneBtn: { paddingHorizontal: 16, paddingVertical: 6, borderRadius: 16 },
   doneBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 },
   metricsBanner: { flexDirection: 'row', borderRadius: 14, paddingVertical: 10, marginBottom: 10 },

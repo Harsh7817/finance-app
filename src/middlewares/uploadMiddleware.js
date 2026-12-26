@@ -3,21 +3,30 @@ const multer = require('multer');
 // Store uploaded files in memory buffer for quick parsing and SHA-256 calculation
 const storage = multer.memoryStorage();
 
-// File filter: accept only text/csv or .csv extensions
-const fileFilter = (req, file, cb) => {
-  const isCsvExtension = file.originalname && file.originalname.toLowerCase().endsWith('.csv');
-  const isCsvMime = !file.mimetype ||
-                    file.mimetype === 'text/csv' || 
-                    file.mimetype === 'application/vnd.ms-excel' || 
-                    file.mimetype === 'application/csv' ||
-                    file.mimetype === 'text/plain' ||
-                    file.mimetype === 'application/octet-stream' ||
-                    file.mimetype === '*/*';
+// File filter: accept CSV, ZIP, Excel (.xlsx/.xls), or generic binary/text statement uploads
+const ALLOWED_EXTENSIONS = ['.csv', '.zip', '.xlsx', '.xls', '.txt'];
+const ALLOWED_MIMES = new Set([
+  'text/csv',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/csv',
+  'application/zip',
+  'application/x-zip-compressed',
+  'multipart/x-zip',
+  'text/plain',
+  'application/octet-stream',
+  '*/*',
+]);
 
-  if (isCsvExtension || isCsvMime) {
+const fileFilter = (req, file, cb) => {
+  const lowerName = (file.originalname || '').toLowerCase();
+  const hasAllowedExtension = ALLOWED_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
+  const hasAllowedMime = !file.mimetype || ALLOWED_MIMES.has(file.mimetype.toLowerCase());
+
+  if (hasAllowedExtension || hasAllowedMime) {
     cb(null, true);
   } else {
-    const error = new Error('Invalid file type. Only CSV statement files (.csv) are allowed.');
+    const error = new Error('Invalid file type. Please upload a CSV, ZIP, or Excel statement file.');
     error.statusCode = 400;
     cb(error, false);
   }

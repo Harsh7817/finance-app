@@ -12,17 +12,20 @@ const importCsvStatement = async (req, res, next) => {
     if (req.file) {
       fileBuffer = req.file.buffer;
       originalName = req.file.originalname;
+    } else if (req.body && req.body.fileBase64) {
+      fileBuffer = Buffer.from(req.body.fileBase64, 'base64');
+      originalName = req.body.fileName || 'statement.csv';
     } else if (req.body && req.body.csvContent) {
       fileBuffer = Buffer.from(req.body.csvContent, 'utf8');
       originalName = req.body.fileName || 'statement.csv';
     } else {
       return errorResponse(res, {
         status: 400,
-        message: 'No CSV file or content provided. Please upload a file with key "file" or provide "csvContent" in JSON.',
+        message: 'No statement file or content provided. Please upload a file with key "file", "fileBase64", or "csvContent".',
       });
     }
 
-    const { sourceId } = req.body;
+    const { sourceId, password = null } = req.body || {};
     if (!sourceId) {
       return errorResponse(res, {
         status: 400,
@@ -34,7 +37,8 @@ const importCsvStatement = async (req, res, next) => {
       req.user.id,
       sourceId,
       fileBuffer,
-      originalName
+      originalName,
+      password
     );
 
     return successResponse(res, {

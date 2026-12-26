@@ -1,22 +1,22 @@
 const {
-  createBudget,
-  getBudgetTracking,
+  setMonthlyBudgets,
+  getBudgetDashboard,
   checkBudgetAlerts,
-  getBudgetAnalytics,
   updateBudget,
   deleteBudget,
+  getBudgetHistory,
 } = require('../services/budgetService');
 const { successResponse } = require('../utils/response');
 
 /**
- * Controller to create a new budget
+ * Controller to create or batch-set monthly category budgets
  */
 const addBudget = async (req, res, next) => {
   try {
-    const budget = await createBudget(req.user.id, req.body);
+    const budget = await setMonthlyBudgets(req.user.id, req.body);
     return successResponse(res, {
       status: 201,
-      message: 'Budget created successfully',
+      message: 'Budget saved successfully',
       data: budget,
     });
   } catch (error) {
@@ -25,16 +25,33 @@ const addBudget = async (req, res, next) => {
 };
 
 /**
- * Controller to list tracked budgets with real-time spending
+ * Controller to retrieve budget dashboard for a specific month/period
  */
 const listBudgets = async (req, res, next) => {
   try {
-    const { status } = req.query;
-    const budgets = await getBudgetTracking(req.user.id, { status });
+    const { year, month, accountId } = req.query;
+    const dashboard = await getBudgetDashboard(req.user.id, { year, month, accountId });
     return successResponse(res, {
       status: 200,
-      message: 'Budgets tracking retrieved successfully',
-      data: budgets,
+      message: 'Budget dashboard retrieved successfully',
+      data: dashboard,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Controller to get summary (alias for dashboard)
+ */
+const getSummary = async (req, res, next) => {
+  try {
+    const { year, month, accountId } = req.query;
+    const dashboard = await getBudgetDashboard(req.user.id, { year, month, accountId });
+    return successResponse(res, {
+      status: 200,
+      message: 'Budget summary retrieved',
+      data: dashboard,
     });
   } catch (error) {
     next(error);
@@ -58,15 +75,15 @@ const getAlerts = async (req, res, next) => {
 };
 
 /**
- * Controller to get historical budget analytics
+ * Controller to get historical budget periods
  */
-const getAnalytics = async (req, res, next) => {
+const getHistory = async (req, res, next) => {
   try {
-    const analytics = await getBudgetAnalytics(req.user.id);
+    const history = await getBudgetHistory(req.user.id);
     return successResponse(res, {
       status: 200,
-      message: 'Budget analytics retrieved successfully',
-      data: analytics,
+      message: 'Budget history retrieved',
+      data: history,
     });
   } catch (error) {
     next(error);
@@ -74,7 +91,7 @@ const getAnalytics = async (req, res, next) => {
 };
 
 /**
- * Controller to update budget
+ * Controller to update an existing budget
  */
 const modifyBudget = async (req, res, next) => {
   try {
@@ -91,7 +108,7 @@ const modifyBudget = async (req, res, next) => {
 };
 
 /**
- * Controller to delete budget
+ * Controller to delete a budget
  */
 const removeBudget = async (req, res, next) => {
   try {
@@ -110,9 +127,9 @@ const removeBudget = async (req, res, next) => {
 module.exports = {
   addBudget,
   listBudgets,
+  getSummary,
   getAlerts,
-  getAnalytics,
+  getHistory,
   modifyBudget,
   removeBudget,
 };
-

@@ -4,7 +4,7 @@ import { Platform } from 'react-native';
 // Current active PC Wi-Fi IP is 172.20.249.4.
 // For Android Emulator, use '10.0.2.2'.
 // For Web or iOS Simulator, use 'localhost'.
-export const DEFAULT_API_HOST = Platform.OS === 'android' ? '172.20.249.127' : 'localhost';
+export const DEFAULT_API_HOST = Platform.OS === 'android' ? '10.167.223.127' : 'localhost';
 export const API_PORT = '3000';
 
 let dynamicHost = DEFAULT_API_HOST;
@@ -115,7 +115,10 @@ async function apiRequest(endpoint, options = {}) {
 
   if (!response.ok) {
     const errorMsg = json.message || (Array.isArray(json.errors) ? json.errors.join(', ') : json.errors) || `Request failed with status ${response.status}`;
-    throw new Error(errorMsg);
+    const err = new Error(errorMsg);
+    err.code = json.code || null;
+    err.status = response.status;
+    throw err;
   }
 
   return json.data;
@@ -125,6 +128,8 @@ export const api = {
   // Auth
   register: (email, password) => apiRequest('/auth/register', { method: 'POST', body: JSON.stringify({ email, password }) }),
   login: (email, password) => apiRequest('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
+  forgotPassword: (email) => apiRequest('/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) }),
+  resetPassword: (email, otp, newPassword) => apiRequest('/auth/reset-password', { method: 'POST', body: JSON.stringify({ email, otp, newPassword }) }),
   getMe: () => apiRequest('/auth/me'),
 
   // Profile
@@ -152,7 +157,10 @@ export const api = {
   }),
 
   // Categorization & Review System
-  getCategorizationSummary: () => apiRequest('/categorization/summary'),
+  getCategorizationSummary: (accountId = null) => {
+    const accParam = accountId ? `?accountId=${accountId}` : '';
+    return apiRequest(`/categorization/summary${accParam}`);
+  },
   getUncategorizedTransactions: (params = '') => apiRequest(`/categorization/transactions/uncategorized${params}`),
   updateTransactionCategory: (id, data) => apiRequest(`/categorization/transactions/${id}/category`, {
     method: 'PATCH',
@@ -170,20 +178,56 @@ export const api = {
   deleteUserMapping: (id) => apiRequest(`/categorization/mappings/${id}`, { method: 'DELETE' }),
 
   // Analytics
-  getOverview: (timeframe = 'month') => apiRequest(`/analytics/overview?timeframe=${timeframe}`),
-  getExpenses: (timeframe = 'month') => apiRequest(`/analytics/expenses?timeframe=${timeframe}`),
+  getOverview: (timeframe = 'month', accountId = null) => {
+    const accParam = accountId ? `&accountId=${accountId}` : '';
+    return apiRequest(`/analytics/overview?timeframe=${timeframe}${accParam}`);
+  },
+  getExpenses: (timeframe = 'month', accountId = null) => {
+    const accParam = accountId ? `&accountId=${accountId}` : '';
+    return apiRequest(`/analytics/expenses?timeframe=${timeframe}${accParam}`);
+  },
   getComparisons: () => apiRequest('/analytics/comparisons'),
-  getVisualizations: (timeframe = 'month', months = 6) => apiRequest(`/analytics/visualizations?timeframe=${timeframe}&months=${months}`),
+  getVisualizations: (timeframe = 'month', months = 6, accountId = null) => {
+    const accParam = accountId ? `&accountId=${accountId}` : '';
+    return apiRequest(`/analytics/visualizations?timeframe=${timeframe}&months=${months}${accParam}`);
+  },
 
   // Budgets
-  getBudgets: () => apiRequest('/budgets'),
+  getBudgets: (params = '') => apiRequest(`/budgets${params}`),
+  getBudgetSummary: (params = '') => apiRequest(`/budgets/summary${params}`),
+  setMonthlyBudgets: (data) => apiRequest('/budgets', { method: 'POST', body: JSON.stringify(data) }),
   createBudget: (data) => apiRequest('/budgets', { method: 'POST', body: JSON.stringify(data) }),
+  updateBudget: (id, data) => apiRequest(`/budgets/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  deleteBudget: (id) => apiRequest(`/budgets/${id}`, { method: 'DELETE' }),
   getBudgetAlerts: () => apiRequest('/budgets/alerts'),
+  getBudgetHistory: () => apiRequest('/budgets/history'),
 
-  // Goals
-  getGoals: () => apiRequest('/goals'),
+  // Notifications
+  getNotifications: (params = '') => {
+    let qs = '';
+    if (params) {
+      qs = typeof params === 'string' && params.startsWith('?') ? params : `?accountId=${params}`;
+    }
+    return apiRequest(`/notifications${qs}`);
+  },
+  markNotificationRead: (id) => apiRequest(`/notifications/${id}/read`, { method: 'PATCH' }),
+  markAllNotificationsRead: (accountId = null) => {
+    const qs = accountId ? `?accountId=${accountId}` : '';
+    return apiRequest(`/notifications/read-all${qs}`, { method: 'POST' });
+  },
+
+  // Goals & Personalized Savings Planning
+  getGoals: (status) => apiRequest(`/goals${status ? '?status=' + status : ''}`),
+  analyzeSavingsGoal: (data) => apiRequest('/goals/analyze', { method: 'POST', body: JSON.stringify(data) }),
   createGoal: (data) => apiRequest('/goals', { method: 'POST', body: JSON.stringify(data) }),
-  addContribution: (goalId, data) => apiRequest(`/goals/${goalId}/contributions`, { method: 'POST', body: JSON.stringify(data) }),
+  getGoalDetails: (id) => apiRequest(`/goals/${id}`),
+  updateGoal: (id, data) => apiRequest(`/goals/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteGoal: (id) => apiRequest(`/goals/${id}`, { method: 'DELETE' }),
+  addGoalContribution: (id, data) => apiRequest(`/goals/${id}/contributions`, { method: 'POST', body: JSON.stringify(data) }),
+  getGoalContributions: (id) => apiRequest(`/goals/${id}/contributions`),
+  updateGoalPlan: (id, data) => apiRequest(`/goals/${id}/plan`, { method: 'PUT', body: JSON.stringify(data) }),
+  regenerateGoalPlan: (id) => apiRequest(`/goals/${id}/regenerate-plan`, { method: 'POST' }),
+  updateGoalStatus: (id, status) => apiRequest(`/goals/${id}/status`, { method: 'PUT', body: JSON.stringify({ status }) }),
 
   // Recurring
   getRecurring: () => apiRequest('/recurring'),

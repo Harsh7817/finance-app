@@ -46,8 +46,54 @@ const createTransaction = async (userId, data) => {
     externalReference,
   } = data;
 
-  return await prisma.$transaction(async (tx) => {
-    // 1. Validate account ownership
+  // 1. Resolve category: validate explicit category or predict intelligently
+  let finalCategoryId = categoryId || null;
+  let categorizationSource = 'MANUAL';
+  let categorizationStatus = 'MANUALLY_CATEGORIZED';
+  let confidenceScore = null;
+  let method = 'USER_MANUAL';
+  let extractedInfo = null;
+
+  const { extractMerchantInfo } = require('./merchantExtractor');
+  const { predictCategory, recordCategorizationLog } = require('./categorizationService');
+
+  if (finalCategoryId) {
+    const category = await prisma.category.findFirst({
+      where: {
+        id: finalCategoryId,
+        OR: [{ userId: null }, { userId }],
+      },
+    });
+    if (!category) {
+      const error = new Error('Category not found');
+      error.statusCode = 404;
+      throw error;
+    }
+  } else {
+    const textToClassify = [merchantName, description].filter(Boolean).join(' ');
+    extractedInfo = extractMerchantInfo(textToClassify);
+    const prediction = await predictCategory(userId, textToClassify, type, extractedInfo);
+
+    finalCategoryId = prediction.categoryId;
+    categorizationSource = prediction.categorizationSource;
+    categorizationStatus = prediction.categorizationStatus;
+    confidenceScore = prediction.confidenceScore;
+    method = prediction.method;
+  }
+
+  const cleanMerchant = normalizeMerchantName(merchantName);
+  const parsedAmount = Number(amount);
+  const txDate = new Date(transactionAt);
+  const refHash = generateReferenceHash({
+    accountId,
+    amount: parsedAmount,
+    type,
+    transactionAt: txDate,
+    merchantName: cleanMerchant,
+  });
+
+  const created = await prisma.$transaction(async (tx) => {
+    // 2. Validate account ownership
     const account = await tx.financialAccount.findFirst({
       where: { id: accountId, userId, deletedAt: null },
     });
@@ -56,42 +102,6 @@ const createTransaction = async (userId, data) => {
       error.statusCode = 404;
       throw error;
     }
-
-    // 2. Validate category
-    let finalCategoryId = categoryId;
-    if (finalCategoryId) {
-      const category = await tx.category.findFirst({
-        where: {
-          id: finalCategoryId,
-          OR: [{ userId: null }, { userId }],
-        },
-      });
-      if (!category) {
-        const error = new Error('Category not found');
-        error.statusCode = 404;
-        throw error;
-      }
-    } else {
-      // Pick fallback default category
-      const fallbackCat = await tx.category.findFirst({
-        where: {
-          categoryType: type === 'CREDIT' ? 'INCOME' : 'EXPENSE',
-          userId: null,
-        },
-      });
-      finalCategoryId = fallbackCat?.id;
-    }
-
-    const cleanMerchant = normalizeMerchantName(merchantName);
-    const parsedAmount = Number(amount);
-    const txDate = new Date(transactionAt);
-    const refHash = generateReferenceHash({
-      accountId,
-      amount: parsedAmount,
-      type,
-      transactionAt: txDate,
-      merchantName: cleanMerchant,
-    });
 
     // 3. Create the transaction record
     const transaction = await tx.transaction.create({
@@ -106,13 +116,19 @@ const createTransaction = async (userId, data) => {
         duplicateStatus: 'NOT_DUPLICATE',
         merchantName: merchantName ? merchantName.trim() : 'Manual Entry',
         cleanMerchantName: cleanMerchant,
+        extractedMerchantName: extractedInfo?.extractedName || cleanMerchant,
+        counterpartyIdentifier: extractedInfo?.counterpartyIdentifier || null,
         description: description || null,
         transactionAt: txDate,
         postingDate: txDate,
         referenceHash: refHash,
         externalReference: externalReference || null,
         isRecurring: Boolean(isRecurring),
-        isUserVerified: true,
+        isUserVerified: !categoryId ? (categorizationSource === 'USER_MAPPING' || categorizationSource === 'GLOBAL_MERCHANT') : true,
+        categorizationSource,
+        categorizationStatus,
+        confidenceScore,
+        categorizedAt: new Date(),
       },
       include: {
         category: true,
@@ -140,6 +156,28 @@ const createTransaction = async (userId, data) => {
 
     return transaction;
   });
+
+  // Record Categorization Log (non-blocking)
+  recordCategorizationLog({
+    transactionId: created.id,
+    categoryId: finalCategoryId,
+    method,
+    confidenceScore,
+  }).catch((err) => console.error('[CategorizationLog] Failed to record log:', err));
+
+  // Evaluate budget alerts after new transaction
+  try {
+    const { checkBudgetAlerts, getMonthPeriodDates } = require('./budgetService');
+    const d = new Date(data.transactionAt || new Date());
+    const range = getMonthPeriodDates(d.getUTCFullYear(), d.getUTCMonth() + 1);
+    checkBudgetAlerts(userId, range).catch((err) =>
+      console.error('[BudgetAlerts] Background alert evaluation failed:', err)
+    );
+  } catch (err) {
+    // Non-blocking
+  }
+
+  return created;
 };
 
 /**
@@ -173,7 +211,7 @@ const recordTransfer = async (userId, data) => {
     throw error;
   }
 
-  return await prisma.$transaction(async (tx) => {
+  const created = await prisma.$transaction(async (tx) => {
     // Validate both accounts
     const [sourceAccount, destAccount] = await Promise.all([
       tx.financialAccount.findFirst({ where: { id: sourceAccountId, userId, deletedAt: null } }),
@@ -287,6 +325,7 @@ const recordTransfer = async (userId, data) => {
 
     return transfer;
   });
+  return created;
 };
 
 /**
@@ -388,7 +427,7 @@ const excludeOrReverseTransaction = async (userId, transactionId, action, reason
   }
 
   if (action === 'REVERSE') {
-    return await prisma.$transaction(async (tx) => {
+    const created = await prisma.$transaction(async (tx) => {
       // Create reversal transaction
       const reversalType = existingTx.type === 'CREDIT' ? 'DEBIT' : 'CREDIT';
       const reversal = await tx.transaction.create({

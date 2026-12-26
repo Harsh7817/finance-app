@@ -82,7 +82,8 @@ const removeUserMapping = async (req, res, next) => {
 
 const categorizationSummary = async (req, res, next) => {
   try {
-    const summary = await getCategorizationSummary(req.user.id);
+    const { accountId } = req.query;
+    const summary = await getCategorizationSummary(req.user.id, accountId);
     return successResponse(res, {
       status: 200,
       message: 'Categorization summary retrieved',

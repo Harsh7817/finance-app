@@ -1,109 +1,143 @@
 const prisma = require('../config/prisma');
 
 /**
- * Service to manage Budgets, Tracking, Alert Triggers, and Historical Budget Analytics.
- * Calculations are strictly deterministic.
+ * Service to manage Category-Based Budgets, Tracking, Alert Triggers, and Historical Budget Analytics.
+ * Calculations are strictly deterministic and resilient against race conditions and duplicates.
  */
 
 /**
- * Helper to compute period start and end dates based on periodType
+ * Compute monthly budget period start & end dates given a target year and month (1-indexed),
+ * or default to the current calendar month.
  */
-const computeBudgetPeriodDates = (periodType, customStart, customEnd) => {
+const getMonthPeriodDates = (year, month) => {
   const now = new Date();
+  const targetYear = year !== undefined && !isNaN(parseInt(year, 10)) ? parseInt(year, 10) : now.getUTCFullYear();
+  const targetMonth = month !== undefined && !isNaN(parseInt(month, 10)) ? parseInt(month, 10) - 1 : now.getUTCMonth();
 
-  if (periodType === 'CUSTOM') {
-    if (!customStart || !customEnd) {
-      const error = new Error('periodStart and periodEnd are required for CUSTOM budgets');
-      error.statusCode = 400;
-      throw error;
-    }
-    const start = new Date(customStart);
-    const end = new Date(customEnd);
-    if (isNaN(start.getTime()) || isNaN(end.getTime()) || start >= end) {
-      const error = new Error('Invalid custom date range');
-      error.statusCode = 400;
-      throw error;
-    }
-    return { periodStart: start, periodEnd: end };
-  }
-
-  if (periodType === 'WEEKLY') {
-    const curDay = now.getUTCDay();
-    const diff = now.getUTCDate() - curDay + (curDay === 0 ? -6 : 1); // Monday
-    const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), diff, 0, 0, 0, 0));
-    const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), diff + 6, 23, 59, 59, 999));
-    return { periodStart: start, periodEnd: end };
-  }
-
-  // MONTHLY (Default)
-  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
-  const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0, 23, 59, 59, 999));
-  return { periodStart: start, periodEnd: end };
+  const periodStart = new Date(Date.UTC(targetYear, targetMonth, 1, 0, 0, 0, 0));
+  const periodEnd = new Date(Date.UTC(targetYear, targetMonth + 1, 0, 23, 59, 59, 999));
+  return { periodStart, periodEnd, year: targetYear, month: targetMonth + 1 };
 };
 
 /**
- * 7.1 Budget Creation:
- * Create monthly, weekly, category-specific, or overall spending limit budgets.
+ * 1. Create or Batch Upsert Monthly Category-Based Budgets
+ * Supports single or multi-category budget submissions.
+ * Prevents duplicates for the same user, category, and month.
  */
-const createBudget = async (userId, data) => {
-  const {
-    name,
-    categoryId, // null indicates overall spending limit budget
-    limitAmount,
-    periodType = 'MONTHLY',
-    periodStart,
-    periodEnd,
-    warningThresholdPct = 80,
-  } = data;
+const setMonthlyBudgets = async (userId, data) => {
+  const { year, month, budgets, warningThresholdPct = 80, accountId = null } = data;
+  const { periodStart, periodEnd } = getMonthPeriodDates(year, month);
 
-  // Validate category if provided
-  if (categoryId) {
-    const category = await prisma.category.findFirst({
+  // budgets is an array: [{ categoryId, limitAmount, name }]
+  // or a single item object { categoryId, limitAmount, name }
+  const budgetItems = Array.isArray(budgets) ? budgets : [data];
+
+  if (budgetItems.length === 0) {
+    const error = new Error('No budget items provided');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const results = [];
+
+  for (const item of budgetItems) {
+    const { categoryId, limitAmount, name } = item;
+    const numLimit = Number(limitAmount);
+
+    if (isNaN(numLimit) || numLimit <= 0) {
+      const error = new Error(`Budget amount for category must be a positive number`);
+      error.statusCode = 400;
+      throw error;
+    }
+
+    let category = null;
+    if (categoryId) {
+      category = await prisma.category.findFirst({
+        where: {
+          id: categoryId,
+          OR: [{ userId: null }, { userId }],
+          isActive: true,
+        },
+      });
+
+      if (!category) {
+        const error = new Error(`Category not found: ${categoryId}`);
+        error.statusCode = 404;
+        throw error;
+      }
+
+      if (category.categoryType !== 'EXPENSE') {
+        const error = new Error(`Category "${category.name}" is not an expense category.`);
+        error.statusCode = 400;
+        throw error;
+      }
+    }
+
+    const budgetName = name && name.trim() ? name.trim() : (category ? `${category.name} Budget` : 'Overall Budget');
+    const threshold = Math.min(100, Math.max(1, parseInt(warningThresholdPct, 10) || 80));
+
+    // Upsert budget for (userId, accountId, categoryId, periodStart, periodEnd)
+    const existing = await prisma.budget.findFirst({
       where: {
-        id: categoryId,
-        OR: [{ userId: null }, { userId }],
-        isActive: true,
+        userId,
+        accountId: accountId || null,
+        categoryId: categoryId || null,
+        periodStart,
+        periodEnd,
       },
     });
-    if (!category) {
-      const error = new Error('Category not found');
-      error.statusCode = 404;
-      throw error;
+
+    let savedBudget;
+    if (existing) {
+      savedBudget = await prisma.budget.update({
+        where: { id: existing.id },
+        data: {
+          name: budgetName,
+          limitAmount: numLimit,
+          warningThresholdPct: threshold,
+          status: 'ACTIVE',
+          updatedAt: new Date(),
+        },
+        include: {
+          category: { select: { id: true, name: true, colorHex: true, icon: true, categoryType: true } },
+        },
+      });
+    } else {
+      savedBudget = await prisma.budget.create({
+        data: {
+          userId,
+          accountId: accountId || null,
+          name: budgetName,
+          categoryId: categoryId || null,
+          limitAmount: numLimit,
+          periodType: 'MONTHLY',
+          periodStart,
+          periodEnd,
+          warningThresholdPct: threshold,
+          status: 'ACTIVE',
+        },
+        include: {
+          category: { select: { id: true, name: true, colorHex: true, icon: true, categoryType: true } },
+        },
+      });
     }
+
+    results.push(savedBudget);
   }
 
-  const { periodStart: start, periodEnd: end } = computeBudgetPeriodDates(
-    periodType.toUpperCase(),
-    periodStart,
-    periodEnd
+  // Trigger alert check for updated budgets in background
+  checkBudgetAlerts(userId, { periodStart, periodEnd }).catch((err) =>
+    console.error('[BudgetAlerts] Background evaluation error:', err)
   );
 
-  const budget = await prisma.budget.create({
-    data: {
-      userId,
-      name: name.trim(),
-      categoryId: categoryId || null,
-      limitAmount: Number(limitAmount),
-      periodType: periodType.toUpperCase(),
-      periodStart: start,
-      periodEnd: end,
-      warningThresholdPct: Math.min(100, Math.max(1, parseInt(warningThresholdPct, 10) || 80)),
-      status: 'ACTIVE',
-    },
-    include: {
-      category: {
-        select: { id: true, name: true, colorHex: true, icon: true },
-      },
-    },
-  });
-
-  return budget;
+  return results.length === 1 ? results[0] : results;
 };
 
 /**
- * Helper to calculate actual expenditure for a budget and period
+ * 2. Calculate Expenditure for a Category/Period
+ * Excludes income and internal transfers.
  */
-const calculateBudgetSpending = async (userId, budget) => {
+const calculateBudgetSpending = async (userId, budget, accountId = null) => {
   const where = {
     userId,
     deletedAt: null,
@@ -115,9 +149,11 @@ const calculateBudgetSpending = async (userId, budget) => {
     },
   };
 
-  // If category-specific budget, filter by category
   if (budget.categoryId) {
     where.categoryId = budget.categoryId;
+  }
+  if (accountId) {
+    where.accountId = accountId;
   }
 
   const result = await prisma.transaction.aggregate({
@@ -131,12 +167,23 @@ const calculateBudgetSpending = async (userId, budget) => {
   const remainingBudget = Number((limit - actualExpenditure).toFixed(2));
   const utilizationPct = limit > 0 ? Number(((actualExpenditure / limit) * 100).toFixed(2)) : 0;
 
-  // Alert State Evaluation
+  // Status computation according to spec:
+  // On track: below 70%
+  // Approaching limit: 70% to below 90%
+  // Near limit: 90% to 100%
+  // Over budget: above 100%
+  let statusBadge = 'ON_TRACK';
   let alertStatus = 'NORMAL';
-  if (utilizationPct >= 100) {
-    alertStatus = utilizationPct > 100 ? 'EXCEEDED' : 'REACHED';
-  } else if (utilizationPct >= budget.warningThresholdPct) {
-    alertStatus = 'APPROACHING_LIMIT';
+
+  if (utilizationPct > 100) {
+    statusBadge = 'OVER_BUDGET';
+    alertStatus = 'EXCEEDED';
+  } else if (utilizationPct >= 90) {
+    statusBadge = 'NEAR_LIMIT';
+    alertStatus = utilizationPct >= budget.warningThresholdPct ? 'APPROACHING_LIMIT' : 'NORMAL';
+  } else if (utilizationPct >= 70) {
+    statusBadge = 'APPROACHING_LIMIT';
+    alertStatus = utilizationPct >= budget.warningThresholdPct ? 'APPROACHING_LIMIT' : 'NORMAL';
   }
 
   return {
@@ -144,6 +191,7 @@ const calculateBudgetSpending = async (userId, budget) => {
     remainingBudget,
     utilizationPercentage: utilizationPct,
     transactionCount: result._count.id,
+    statusBadge,
     alertStatus,
     isOverspent: actualExpenditure > limit,
     overspentAmount: actualExpenditure > limit ? Number((actualExpenditure - limit).toFixed(2)) : 0,
@@ -151,28 +199,46 @@ const calculateBudgetSpending = async (userId, budget) => {
 };
 
 /**
- * 7.2 Budget Tracking:
- * Track spending, calculate actual expenditure, remaining budget, and utilization for active budgets.
+ * 3. Budget Dashboard & Tracking
+ * Retrieves category-wise budget cards, overall summary, remaining budget,
+ * and tracks uncategorized expenditure separately with a warning indicator.
  */
-const getBudgetTracking = async (userId, options = {}) => {
-  const { status = 'ACTIVE' } = options;
+const getBudgetDashboard = async (userId, options = {}) => {
+  const { year, month, accountId } = options;
+  const { periodStart, periodEnd, year: targetYear, month: targetMonth } = getMonthPeriodDates(year, month);
+
+  // 1. Fetch active budgets for this user, period, and account
+  const budgetWhere = {
+    userId,
+    periodStart,
+    periodEnd,
+    status: 'ACTIVE',
+  };
+  if (accountId) {
+    budgetWhere.accountId = accountId;
+  } else {
+    budgetWhere.accountId = null;
+  }
 
   const budgets = await prisma.budget.findMany({
-    where: {
-      userId,
-      ...(status && { status: status.toUpperCase() }),
-    },
+    where: budgetWhere,
     include: {
       category: {
-        select: { id: true, name: true, colorHex: true, icon: true },
+        select: { id: true, name: true, colorHex: true, icon: true, categoryType: true },
       },
     },
-    orderBy: { createdAt: 'desc' },
+    orderBy: { createdAt: 'asc' },
   });
 
-  const trackedBudgets = await Promise.all(
+  let totalBudget = 0;
+  let totalEligibleExpenditure = 0;
+
+  const categoryBudgets = await Promise.all(
     budgets.map(async (b) => {
-      const stats = await calculateBudgetSpending(userId, b);
+      const stats = await calculateBudgetSpending(userId, b, accountId);
+      totalBudget += Number(b.limitAmount);
+      totalEligibleExpenditure += stats.actualExpenditure;
+
       return {
         id: b.id,
         name: b.name,
@@ -183,82 +249,194 @@ const getBudgetTracking = async (userId, options = {}) => {
         warningThresholdPct: b.warningThresholdPct,
         status: b.status,
         category: b.category,
-        isOverallBudget: !b.categoryId,
         tracking: stats,
       };
     })
   );
 
-  return trackedBudgets;
+  const remainingTotal = Number((totalBudget - totalEligibleExpenditure).toFixed(2));
+  const totalUtilizationPct = totalBudget > 0 ? Number(((totalEligibleExpenditure / totalBudget) * 100).toFixed(2)) : 0;
+
+  // 2. Compute Uncategorized Expenditure for the same period
+  // Needs review transactions or Miscellaneous Expense
+  const uncategorizedWhere = {
+    userId,
+    deletedAt: null,
+    status: { in: ['POSTED', 'RECONCILED'] },
+    type: { in: ['DEBIT', 'FEE'] },
+    transactionAt: {
+      gte: periodStart,
+      lte: periodEnd,
+    },
+    OR: [
+      { categorizationStatus: 'NEEDS_REVIEW' },
+      { categorizationSource: 'UNCATEGORIZED' },
+      {
+        category: { name: 'Miscellaneous Expense' },
+        isUserVerified: false,
+        categorizationStatus: { not: 'MANUALLY_CATEGORIZED' },
+      },
+    ],
+  };
+  if (accountId) {
+    uncategorizedWhere.accountId = accountId;
+  }
+
+  const uncategorizedResult = await prisma.transaction.aggregate({
+    where: uncategorizedWhere,
+    _sum: { amount: true },
+    _count: { id: true },
+  });
+
+  const uncategorizedAmount = Number(uncategorizedResult._sum.amount || 0);
+  const uncategorizedCount = uncategorizedResult._count.id;
+
+  return {
+    period: {
+      year: targetYear,
+      month: targetMonth,
+      startDate: periodStart.toISOString().split('T')[0],
+      endDate: periodEnd.toISOString().split('T')[0],
+    },
+    summary: {
+      totalBudget: Number(totalBudget.toFixed(2)),
+      totalSpent: Number(totalEligibleExpenditure.toFixed(2)),
+      remainingBudget: remainingTotal,
+      budgetUtilization: totalUtilizationPct,
+      budgetedCategoriesCount: categoryBudgets.length,
+      isOverspent: totalEligibleExpenditure > totalBudget && totalBudget > 0,
+    },
+    uncategorized: {
+      amount: Number(uncategorizedAmount.toFixed(2)),
+      count: uncategorizedCount,
+      hasWarning: uncategorizedAmount > 0,
+      warningMessage:
+        uncategorizedAmount > 0
+          ? `₹${uncategorizedAmount.toLocaleString('en-IN')} in expenses is uncategorized and not included in category budgets.`
+          : null,
+    },
+    categoryBudgets,
+  };
 };
 
 /**
- * 7.3 Budget Alerts Check & Notification Dispatch:
- * Evaluates active budgets, identifies approaching/breached/exceeded budgets,
- * and creates in-app notification records for warnings or breaches.
+ * 4. Check Budget Alerts & Generate Idempotent Notifications
+ * Evaluates thresholds:
+ *   - >= warningThresholdPct (default 80%): BUDGET_WARNING
+ *   - > 100%: BUDGET_BREACH
+ * Idempotency: Prevents duplicate notifications for same user + budget + month + threshold.
  */
-const checkBudgetAlerts = async (userId) => {
-  const tracked = await getBudgetTracking(userId, { status: 'ACTIVE' });
+const checkBudgetAlerts = async (userId, dateRange = null) => {
+  const { periodStart, periodEnd } = dateRange || getMonthPeriodDates();
+
+  const budgets = await prisma.budget.findMany({
+    where: {
+      userId,
+      periodStart,
+      periodEnd,
+      status: 'ACTIVE',
+    },
+    include: {
+      category: { select: { id: true, name: true } },
+    },
+  });
+
   const alerts = [];
 
-  for (const b of tracked) {
-    const { alertStatus, utilizationPercentage, actualExpenditure, remainingBudget, overspentAmount } = b.tracking;
+  for (const b of budgets) {
+    const stats = await calculateBudgetSpending(userId, b, b.accountId);
+    const { utilizationPercentage, actualExpenditure, isOverspent, overspentAmount } = stats;
 
-    if (alertStatus !== 'NORMAL') {
-      const isBreached = alertStatus === 'EXCEEDED' || alertStatus === 'REACHED';
-      const notificationType = isBreached ? 'BUDGET_BREACH' : 'BUDGET_WARNING';
-      const targetLabel = b.category ? `category "${b.category.name}"` : 'overall spending';
+    const threshold80Crossed = utilizationPercentage >= b.warningThresholdPct && utilizationPercentage <= 100;
+    const threshold100Crossed = isOverspent; // strictly > 100%
 
-      const title = isBreached
-        ? `Budget Breached: ${b.name}`
-        : `Budget Warning: ${b.name}`;
+    // Evaluate 80% Warning
+    if (threshold80Crossed) {
+      const notifKey = `budget_warning_${b.id}_${periodStart.toISOString().split('T')[0]}_80`;
+      const title = `Budget Alert: ${b.category?.name || b.name}`;
+      const message = `You've spent ₹${actualExpenditure.toLocaleString('en-IN')} of your ₹${Number(b.limitAmount).toLocaleString('en-IN')} ${b.category?.name || ''} monthly budget. You're approaching your limit.`;
 
-      const message = isBreached
-        ? `You have reached ${utilizationPercentage}% of your budget for ${targetLabel} (Spent: ₹${actualExpenditure} / Limit: ₹${b.limitAmount}).`
-        : `You have used ${utilizationPercentage}% of your budget for ${targetLabel}. Remaining: ₹${remainingBudget}.`;
-
-      // Check if alert already generated today to prevent spamming notifications
-      const todayStart = new Date();
-      todayStart.setUTCHours(0, 0, 0, 0);
-
-      const existingNotif = await prisma.notification.findFirst({
+      const existing = await prisma.notification.findFirst({
         where: {
           userId,
-          notificationType,
-          title,
-          createdAt: { gte: todayStart },
+          notificationType: 'BUDGET_WARNING',
+          payload: {
+            path: ['dedupKey'],
+            equals: notifKey,
+          },
         },
       });
 
-      if (!existingNotif) {
-        await prisma.notification.create({
+      if (!existing) {
+        const notif = await prisma.notification.create({
           data: {
             userId,
-            notificationType,
+            accountId: b.accountId || null,
+            notificationType: 'BUDGET_WARNING',
             title,
             message,
             payload: {
+              dedupKey: notifKey,
               budgetId: b.id,
-              budgetName: b.name,
-              limitAmount: b.limitAmount,
-              actualExpenditure,
+              accountId: b.accountId || null,
+              categoryId: b.categoryId,
+              categoryName: b.category?.name || b.name,
+              budgetAmount: Number(b.limitAmount),
+              spentAmount: actualExpenditure,
               utilizationPercentage,
-              overspentAmount,
+              budgetPeriodStart: periodStart.toISOString(),
+              budgetPeriodEnd: periodEnd.toISOString(),
+              threshold: b.warningThresholdPct,
             },
           },
         });
+        alerts.push(notif);
       }
+    }
 
-      alerts.push({
-        budgetId: b.id,
-        budgetName: b.name,
-        category: b.category?.name || 'Overall',
-        alertStatus,
-        utilizationPercentage,
-        actualExpenditure,
-        limitAmount: b.limitAmount,
-        message,
+    // Evaluate 100% Exceeded
+    if (threshold100Crossed) {
+      const notifKey = `budget_exceeded_${b.id}_${periodStart.toISOString().split('T')[0]}_100`;
+      const title = `Budget Exceeded: ${b.category?.name || b.name}`;
+      const message = `You've spent ₹${actualExpenditure.toLocaleString('en-IN')} against your ₹${Number(b.limitAmount).toLocaleString('en-IN')} ${b.category?.name || ''} budget. You've exceeded your budget by ₹${overspentAmount.toLocaleString('en-IN')}.`;
+
+      const existing = await prisma.notification.findFirst({
+        where: {
+          userId,
+          notificationType: 'BUDGET_BREACH',
+          payload: {
+            path: ['dedupKey'],
+            equals: notifKey,
+          },
+        },
       });
+
+      if (!existing) {
+        const notif = await prisma.notification.create({
+          data: {
+            userId,
+            accountId: b.accountId || null,
+            notificationType: 'BUDGET_BREACH',
+            title,
+            message,
+            payload: {
+              dedupKey: notifKey,
+              budgetId: b.id,
+              accountId: b.accountId || null,
+              categoryId: b.categoryId,
+              categoryName: b.category?.name || b.name,
+              budgetAmount: Number(b.limitAmount),
+              spentAmount: actualExpenditure,
+              exceededAmount: overspentAmount,
+              utilizationPercentage,
+              budgetPeriodStart: periodStart.toISOString(),
+              budgetPeriodEnd: periodEnd.toISOString(),
+              threshold: 100,
+            },
+          },
+        });
+        alerts.push(notif);
+      }
     }
   }
 
@@ -266,65 +444,7 @@ const checkBudgetAlerts = async (userId) => {
 };
 
 /**
- * 7.4 Budget Analytics:
- *  - Planned vs. Actual spending comparison
- *  - Historical budget performance
- *  - Identifies frequently exceeded categories
- */
-const getBudgetAnalytics = async (userId) => {
-  const allBudgets = await prisma.budget.findMany({
-    where: { userId },
-    include: {
-      category: {
-        select: { id: true, name: true, colorHex: true },
-      },
-    },
-    orderBy: { periodStart: 'desc' },
-  });
-
-  const performances = await Promise.all(
-    allBudgets.map(async (b) => {
-      const stats = await calculateBudgetSpending(userId, b);
-      return {
-        budgetId: b.id,
-        name: b.name,
-        categoryName: b.category?.name || 'Overall',
-        periodType: b.periodType,
-        period: `${b.periodStart.toISOString().split('T')[0]} to ${b.periodEnd.toISOString().split('T')[0]}`,
-        plannedLimit: Number(b.limitAmount),
-        actualSpent: stats.actualExpenditure,
-        difference: Number((stats.actualExpenditure - Number(b.limitAmount)).toFixed(2)),
-        utilizationPercentage: stats.utilizationPercentage,
-        status: b.status,
-        isOverspent: stats.isOverspent,
-      };
-    })
-  );
-
-  // Identify frequently exceeded categories
-  const categoryBreachMap = new Map();
-  for (const p of performances) {
-    if (p.isOverspent && p.categoryName !== 'Overall') {
-      const count = categoryBreachMap.get(p.categoryName) || 0;
-      categoryBreachMap.set(p.categoryName, count + 1);
-    }
-  }
-
-  const frequentlyExceededCategories = Array.from(categoryBreachMap.entries())
-    .map(([categoryName, breachCount]) => ({
-      categoryName,
-      breachCount,
-    }))
-    .sort((a, b) => b.breachCount - a.breachCount);
-
-  return {
-    budgetPerformances: performances,
-    frequentlyExceededCategories,
-  };
-};
-
-/**
- * Update budget limit, name, or status (PAUSED / ARCHIVED / ACTIVE)
+ * 5. Update an Existing Budget
  */
 const updateBudget = async (userId, budgetId, updateData) => {
   const budget = await prisma.budget.findFirst({
@@ -337,33 +457,39 @@ const updateBudget = async (userId, budgetId, updateData) => {
     throw error;
   }
 
-  const dataToUpdate = {};
+  const dataToUpdate = { updatedAt: new Date() };
   if (updateData.name !== undefined) dataToUpdate.name = updateData.name.trim();
-  if (updateData.limitAmount !== undefined) dataToUpdate.limitAmount = Number(updateData.limitAmount);
-  if (updateData.warningThresholdPct !== undefined) {
-    dataToUpdate.warningThresholdPct = Math.min(100, Math.max(1, parseInt(updateData.warningThresholdPct, 10)));
-  }
-  if (updateData.status !== undefined) {
-    const valid = ['ACTIVE', 'PAUSED', 'ARCHIVED'];
-    if (!valid.includes(updateData.status.toUpperCase())) {
-      const error = new Error(`Invalid status. Must be one of: ${valid.join(', ')}`);
+  if (updateData.limitAmount !== undefined) {
+    const amt = Number(updateData.limitAmount);
+    if (isNaN(amt) || amt <= 0) {
+      const error = new Error('limitAmount must be greater than zero');
       error.statusCode = 400;
       throw error;
     }
-    dataToUpdate.status = updateData.status.toUpperCase();
+    dataToUpdate.limitAmount = amt;
+  }
+  if (updateData.warningThresholdPct !== undefined) {
+    dataToUpdate.warningThresholdPct = Math.min(100, Math.max(1, parseInt(updateData.warningThresholdPct, 10)));
   }
 
-  return await prisma.budget.update({
+  const updated = await prisma.budget.update({
     where: { id: budgetId },
     data: dataToUpdate,
     include: {
-      category: { select: { id: true, name: true } },
+      category: { select: { id: true, name: true, colorHex: true, icon: true } },
     },
   });
+
+  // Re-evaluate alert conditions after budget change
+  checkBudgetAlerts(userId, { periodStart: budget.periodStart, periodEnd: budget.periodEnd }).catch((err) =>
+    console.error('[BudgetAlerts] Re-evaluation error on update:', err)
+  );
+
+  return updated;
 };
 
 /**
- * Delete budget
+ * 6. Delete Budget for a Category
  */
 const deleteBudget = async (userId, budgetId) => {
   const budget = await prisma.budget.findFirst({
@@ -383,12 +509,37 @@ const deleteBudget = async (userId, budgetId) => {
   return { id: budgetId, deleted: true };
 };
 
-module.exports = {
-  createBudget,
-  getBudgetTracking,
-  checkBudgetAlerts,
-  getBudgetAnalytics,
-  updateBudget,
-  deleteBudget,
+/**
+ * 7. Retrieve Historical Budget Periods
+ */
+const getBudgetHistory = async (userId) => {
+  const budgets = await prisma.budget.findMany({
+    where: { userId },
+    select: {
+      periodStart: true,
+      periodEnd: true,
+    },
+    distinct: ['periodStart', 'periodEnd'],
+    orderBy: { periodStart: 'desc' },
+  });
+
+  return budgets.map((b) => ({
+    startDate: b.periodStart.toISOString().split('T')[0],
+    endDate: b.periodEnd.toISOString().split('T')[0],
+    year: b.periodStart.getUTCFullYear(),
+    month: b.periodStart.getUTCMonth() + 1,
+  }));
 };
 
+module.exports = {
+  getMonthPeriodDates,
+  setMonthlyBudgets,
+  createBudget: setMonthlyBudgets, // backward compatible
+  getBudgetDashboard,
+  getBudgetTracking: getBudgetDashboard, // backward compatible
+  calculateBudgetSpending,
+  checkBudgetAlerts,
+  updateBudget,
+  deleteBudget,
+  getBudgetHistory,
+};
